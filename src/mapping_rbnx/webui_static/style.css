@@ -747,3 +747,22 @@ input:focus {
 #localpanel .row > .btn { width: auto; padding: 4px 6px; }
 #docktabs .tab { padding-left: 7px; padding-right: 7px; white-space: nowrap; }
 #docktabs { overflow-x: auto; }
+
+/* Selection has its own unobstructed viewport; controls never cover map pixels. */
+body.local-rebuild #chrome > :not(.bar):not(#local-banner) { display: none !important; }
+body.local-rebuild #chrome > .bar .btn:not([onclick="fitView()"]) { display: none; }
+body.local-rebuild #chrome > .bar .sep { display: none; }
+body.local-rebuild #chrome { max-width: calc(100vw - 20px); }
+body.local-rebuild #local-banner { margin-top: 0; padding: 5px 8px; max-width: 100%; }
+body.local-rebuild #dock { top: var(--local-map-top, 110px); }
+body.local-rebuild #docktabs .tab:not(#tab-localpanel) { display: none; }
+body.local-rebuild #mapcv {
+  top: var(--local-map-top, 110px); right: var(--local-map-right, 0px);
+  bottom: var(--local-map-bottom, 0px); left: 0;
+  width: calc(100% - var(--local-map-right, 0px));
+  height: calc(100% - var(--local-map-top, 110px) - var(--local-map-bottom, 0px));
+}
+body.local-rebuild #maphint { display: none; }
+@media (max-width: 860px) {
+  body.local-rebuild #dock { top: auto; height: min(42vh, 320px); max-height: 42vh; }
+}

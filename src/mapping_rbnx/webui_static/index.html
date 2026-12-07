@@ -3,7 +3,7 @@
 <title>Robonix · mapping</title>
 
 <link rel="stylesheet" href="/static/vendor/bootstrap.min.css" />
-<link rel="stylesheet" href="/static/style.css?v=20261201-scan-time-monitor" />
+<link rel="stylesheet" href="/static/style.css?v=20261206-local-preview-v4" />
 
 <svg class="d-none" aria-hidden="true">
   <symbol id="i-save" viewBox="0 0 24 24">
@@ -86,7 +86,7 @@
     <button class="btn sm" id="loc-progress-action" onclick="togglePanel('candidatepanel')" hidden>View candidates</button>
   </div>
 
-  <div id="local-banner" role="status" hidden><strong>Local rebuild · saved map preview</strong><span> Live pose and scans are hidden. Selecting a region does not change the running map.</span><button class="btn sm" onclick="togglePanel('localpanel')">Selection tools</button></div>
+  <div id="local-banner" role="status" hidden><strong id="local-preview-label">Local rebuild · saved source preview</strong><span> Live pose and scans are hidden. Selecting a region does not change the running map.</span><button class="btn sm" onclick="togglePanel('localpanel')">Selection tools</button></div>
   <div id="checkpoint-restore" role="status" aria-live="polite" hidden>
     <strong>Checkpoint restored; waiting for robot placement</strong>
     <div id="checkpoint-restore-detail"></div>
@@ -187,11 +187,12 @@
     <p class="hint" id="local-source">Choose a saved map in Maps → Local rebuild.</p>
     <label for="local-mode">Selection tool</label>
     <select id="local-mode" onchange="localModeChanged()"><option value="polygon">Polygon · click vertices</option><option value="rectangle">Rectangle · drag</option><option value="pan">Pan · drag</option></select>
-    <p class="hint">Click vertices on the main map, then close the polygon. Right-drag to pan; scroll to zoom. The preview is the saved source map.</p>
+    <p class="hint">Click vertices on the main map, then close the polygon. Right-drag to pan; scroll to zoom. After Prepare, the preview switches to the cleared working map.</p>
     <div class="row"><button class="btn sm" id="local-undo" onclick="undoLocalVertex()">Undo vertex</button><button class="btn sm" id="local-clear" onclick="clearLocalRegion()">Clear</button><button class="btn sm" id="local-finish" onclick="finishLocalPolygon()">Close polygon</button></div>
     <p class="hint" id="local-bounds">No region selected</p>
     <button class="btn primary" id="local-prepare" onclick="prepareLocalRebuild()" disabled>Prepare local rebuild</button>
     <p class="hint">Intersecting historical rays are cleared in a temporary working copy. No intermediate map is saved. Some observations outside the selection may need rescanning. Save the final map after rebuilding.</p>
+    <button class="btn" id="local-preview" onclick="loadPreparedLocalPreview()" hidden>Retry cleared preview</button>
     <label class="hint"><input id="local-ready" type="checkbox" onchange="syncLocalRebuild()"> The robot is outside the selected region, in retained known free space.</label>
     <button class="btn primary" id="local-start" onclick="startLocalRebuild()" disabled>Localize and start rebuilding</button>
     <p class="hint" id="local-status" role="status"></p>
@@ -232,4 +233,4 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261201-scan-time-monitor"></script>
+<script src="/static/app.js?v=20261206-local-preview-v4"></script>

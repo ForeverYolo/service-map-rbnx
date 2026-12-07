@@ -1,6 +1,6 @@
 // Local rebuild shares the main canvas and dock; source preview never changes ROS.
 const LOCAL_REBUILD = {active:false, serial:0, meta:null, image:null, points:[], closed:false,
-  mode:'polygon', anchor:null, preparation:'', busy:false, generation:null, view:null};
+  mode:'polygon', anchor:null, preparation:'', previewReady:false, busy:false, generation:null, view:null};
 const lrEl = id => document.getElementById('local-'+id);
 function localMessage(message) { lrEl('status').textContent = message; }
 function localShapeError(points) {
@@ -17,13 +17,35 @@ function localShapeError(points) {
   }
   return Math.abs(area)<1e-8?'Select a region with positive area.':'';
 }
+function localCursor(panning=false) {
+  const s=LOCAL_REBUILD;
+  if(s.active)cv.style.cursor=s.busy?'wait':panning?'grabbing':s.mode==='pan'||s.preparation?'grab':s.closed?'default':'crosshair';
+}
+function layoutLocalRebuild() {
+  const s=LOCAL_REBUILD;
+  document.body.classList.toggle('local-rebuild',s.active);
+  if(s.active){
+    const chrome=document.getElementById('chrome'),dock=document.getElementById('dock');
+    const top=Math.ceil(chrome.getBoundingClientRect().bottom)+10;
+    const narrow=window.innerWidth<=860,on=dock.classList.contains('on');
+    document.body.style.setProperty('--local-map-top',top+'px');
+    document.body.style.setProperty('--local-map-right',(!narrow&&on?Math.ceil(dock.getBoundingClientRect().width)+20:0)+'px');
+    document.body.style.setProperty('--local-map-bottom',(narrow&&on?Math.ceil(dock.getBoundingClientRect().height)+20:0)+'px');
+  }
+  fit();draw();
+}
 function syncLocalRebuild() {
   const s=LOCAL_REBUILD;
   lrEl('banner').hidden=!s.active;
   document.getElementById('tab-localpanel').hidden=!s.active;
   const locked=s.busy||!!s.preparation;
   lrEl('prepare').disabled=!s.active||!s.meta||!s.closed||!!localShapeError(s.points)||locked;
-  lrEl('start').disabled=!s.preparation||s.busy||!lrEl('ready').checked;
+  lrEl('start').disabled=!s.preparation||!s.previewReady||s.busy||!lrEl('ready').checked;
+  lrEl('ready').disabled=!s.previewReady||s.busy;
+  lrEl('preview').hidden=!s.preparation||s.previewReady;
+  lrEl('preview').disabled=s.busy;
+  document.getElementById('local-preview-label').textContent=s.previewReady?'Local rebuild · cleared working preview':s.preparation?'Local rebuild · source preview (cleared preview unavailable)':'Local rebuild · saved source preview';
+  localCursor(typeof drag!=='undefined'&&drag!==null);
   for(const id of ['mode','undo','clear','finish'])lrEl(id).disabled=locked;
   lrEl('finish').disabled=locked||s.closed||s.points.length<3;
   lrEl('exit').disabled=s.busy;
@@ -35,14 +57,14 @@ function syncLocalRebuild() {
 function fitLocalRebuild() {
   const m=LOCAL_REBUILD.meta;if(!m)return;
   center=[m.origin[0]+m.width*m.resolution/2,m.origin[1]+m.height*m.resolution/2];
-  pxPerM=Math.min((cv.width-440)/(m.width*m.resolution),(cv.height-180)/(m.height*m.resolution))*.9;
-  if(pxPerM<=0)pxPerM=10;center[0]+=200/pxPerM;userMoved=true;draw();
+  pxPerM=Math.min((cv.width-32)/(m.width*m.resolution),(cv.height-32)/(m.height*m.resolution))*.95;
+  if(pxPerM<=0)pxPerM=10;userMoved=true;draw();
 }
 async function openLocalRebuild(mapId) {
   const s=LOCAL_REBUILD;if(s.busy)return;
   if(MI?.checkpoint_restore?.preview){setStatus('Finish or abandon checkpoint recovery before selecting a local rebuild.');return;}
   if(!s.active)s.view={center:[...center],pxPerM,userMoved};
-  s.active=true;s.generation=MI?.generation;s.meta=null;s.image=null;s.source=mapId;s.points=[];s.closed=false;s.preparation='';s.anchor=null;
+  s.active=true;s.generation=MI?.generation;s.meta=null;s.image=null;s.source=mapId;s.points=[];s.closed=false;s.preparation='';s.previewReady=false;s.anchor=null;
   const request=++s.serial;s.mode='polygon';lrEl('mode').value='polygon';lrEl('ready').checked=false;
 lrEl('source').textContent='Source map: '+mapId;
   setPoseArmed(false);drag=null;document.getElementById('tab-localpanel').hidden=false;togglePanel('localpanel');
@@ -60,11 +82,11 @@ lrEl('source').textContent='Source map: '+mapId;
 }
 function exitLocalRebuild() {
   const s=LOCAL_REBUILD;if(s.busy)return;
-  s.active=false;s.serial++;s.anchor=null;s.meta=null;s.image=null;s.points=[];s.closed=false;s.preparation='';lrEl('ready').checked=false;
+  s.active=false;s.serial++;s.anchor=null;s.meta=null;s.image=null;s.points=[];s.closed=false;s.preparation='';s.previewReady=false;lrEl('ready').checked=false;
   if(s.view){center=s.view.center;pxPerM=s.view.pxPerM;userMoved=s.view.userMoved;s.view=null;}
   lrEl('banner').hidden=true;document.getElementById('tab-localpanel').hidden=true;cv.style.cursor='grab';
   document.getElementById('maphint').textContent='drag = pan · wheel = zoom · double-click = fit · green = live lidar returns';
-  renderCheckpointRestore(MI?.checkpoint_restore);const reset=document.getElementById('btn-reset');if(reset)reset.disabled=false;
+  layoutLocalRebuild();renderCheckpointRestore(MI?.checkpoint_restore);const reset=document.getElementById('btn-reset');if(reset)reset.disabled=false;
   if(paneOpen('localpanel'))closeDock();draw();
 }
 function localModeChanged() {
@@ -82,7 +104,8 @@ function finishLocalPolygon() {
 }
 function localCanvasDown(e) {
   const s=LOCAL_REBUILD;if(!s.active)return false;
-  if(e.button===2||s.mode==='pan')return false;
+  if(e.button===2||s.mode==='pan'||s.preparation)return false;
+  if(e.button!==0)return true;
   if(!s.meta||s.busy||s.preparation||s.closed)return true;
   const p=p2w(...pt(e)),m=s.meta;
   if(p[0]<m.origin[0]||p[1]<m.origin[1]||p[0]>m.origin[0]+m.width*m.resolution||p[1]>m.origin[1]+m.height*m.resolution)return true;
@@ -102,7 +125,7 @@ function drawLocalRebuild() {
   if(!s.points.length)return;
   cx.save();cx.strokeStyle='#ffb454';cx.fillStyle='rgba(255,180,84,.20)';cx.lineWidth=2;cx.beginPath();
   s.points.forEach((p,i)=>{const q=w2p(...p);i?cx.lineTo(...q):cx.moveTo(...q);});
-  if(s.closed){cx.closePath();cx.fill();}cx.stroke();
+  if(s.closed){cx.closePath();if(!s.previewReady)cx.fill();}cx.stroke();
   s.points.forEach((p,i)=>{const q=w2p(...p);cx.beginPath();cx.arc(...q,4,0,Math.PI*2);cx.fillStyle='#ffb454';cx.fill();cx.font='12px system-ui';cx.fillText(String(i+1),q[0]+7,q[1]-7);});cx.restore();
 }
 async function prepareLocalRebuild() {
@@ -116,13 +139,29 @@ async function prepareLocalRebuild() {
     const result=await mappingPost('/api/mapping/local_update',{base_map_id:source,polygon:points});
     if(!result?.ok)throw Error(result?.detail||'Rebuild preparation failed');
     if(result.temporary!==true||!result.preparation_id)throw Error('Restart the mapping service to enable temporary rebuilds.');
-    s.preparation=result.preparation_id;lrEl('ready').checked=false;
-    localMessage('Temporary rebuild ready. No map was saved. Place the robot in retained known free space, confirm, then localize and rescan.');
+    s.preparation=result.preparation_id;s.previewReady=false;lrEl('ready').checked=false;
+    await loadPreparedLocalPreview();
   } catch(error){localMessage(error.message);}
   finally{s.busy=false;syncLocalRebuild();}
 }
+async function loadPreparedLocalPreview() {
+  const s=LOCAL_REBUILD,serial=s.serial,token=s.preparation;if(!s.active||!token)return;
+  localMessage('Loading the cleared working preview...');
+  try {
+    const url='/api/mapping/local_update/preview?'+new URLSearchParams({preparation_id:token});
+    const response=await fetch(url),meta=await response.json().catch(()=>({}));
+    if(!response.ok||!meta.width||meta.preview!=='prepared')throw Error(meta.detail||'Cleared preview unavailable; restart the updated mapping service and prepare again.');
+    const image=new Image();image.src=url+'&image=1';await image.decode();
+    if(!s.active||s.serial!==serial||s.preparation!==token)return;
+    s.meta=meta;s.image=image;s.previewReady=true;
+    localMessage('Cleared working preview ready: gray is unknown space. No map was saved. Place the robot in retained known free space, confirm, then localize and rescan.');
+    syncLocalRebuild();layoutLocalRebuild();
+  } catch(error){
+    if(s.active&&s.serial===serial&&s.preparation===token){s.previewReady=false;localMessage('Preparation exists, but the cleared preview could not load: '+error.message);syncLocalRebuild();}
+  }
+}
 async function startLocalRebuild() {
-  const s=LOCAL_REBUILD;if(!s.active||s.busy||!s.preparation||!lrEl('ready').checked)return;
+  const s=LOCAL_REBUILD;if(!s.active||s.busy||!s.preparation||!s.previewReady||!lrEl('ready').checked)return;
   if(s.generation != null && s.generation !== MI?.generation){localMessage('Map context changed. Reopen local rebuild.');return;}
   s.busy=true;syncLocalRebuild();const preparation=s.preparation;
   try {
@@ -262,8 +301,7 @@ function fit() {
   if (cv.height != cv.clientHeight) cv.height = cv.clientHeight;
 }
 window.addEventListener("resize", () => {
-  fit();
-  draw();
+  layoutLocalRebuild();
 });
 fit();
 let MI = null,
@@ -477,6 +515,7 @@ cv.addEventListener("mousedown", (e) => {
     return;
   }
   drag = pt(e);
+  localCursor(true);
   moved = 0;
 });
 window.addEventListener("mouseup", () => {
@@ -486,6 +525,7 @@ window.addEventListener("mouseup", () => {
     return;
   }
   drag = null;
+  localCursor();
 });
 window.addEventListener("mousemove", (e) => {
   if (localCanvasMove(e)) return;
@@ -949,6 +989,7 @@ function togglePanel(id) {
   }
   if (already) {
     dock.classList.remove("on");
+    layoutLocalRebuild();
     return;
   }
   dock.classList.add("on");
@@ -957,6 +998,7 @@ function togglePanel(id) {
   if (tab) tab.classList.add("on");
   const tool = { savepanel: "tool-save", libpanel: "tool-library", candidatepanel: "tool-candidates", logpanel: "tool-log", checkpointpanel: "tool-checkpoints" }[id];
   if (tool) document.getElementById(tool).classList.add("active");
+  layoutLocalRebuild();
   if (id == "libpanel") loadLib();
   if (id == "logpanel") loadLog();
   if (id == "checkpointpanel") loadCheckpoints();
@@ -965,6 +1007,7 @@ function togglePanel(id) {
 
 function closeDock() {
   document.getElementById("dock").classList.remove("on");
+  layoutLocalRebuild();
   for (const p of document.querySelectorAll(".pane")) p.classList.remove("on");
   for (const t of document.querySelectorAll(".tab")) t.classList.remove("on");
   for (const b of ["tool-save", "tool-library", "tool-candidates", "tool-log"]) {
@@ -1343,3 +1386,9 @@ function explainModeRisk() {
 // Legacy deep links now open the same main-canvas workflow without loading a map into ROS.
 const localDeepLink = new URLSearchParams(location.search).get("local_rebuild");
 if (localDeepLink) openLocalRebuild(localDeepLink);
+
+// Keep canvas dimensions honest when panel/status text wraps or tools collapse.
+if (typeof ResizeObserver !== 'undefined') {
+  const localLayoutObserver=new ResizeObserver(()=>{if(LOCAL_REBUILD.active)layoutLocalRebuild();});
+  for(const id of ['chrome','dock'])localLayoutObserver.observe(document.getElementById(id));
+}

@@ -370,6 +370,17 @@ def prepare_local_rebuild_impl(base_map_id, bounds=None, *, polygon=None):
         return {"ok": False, "detail": str(exc)}
 
 
+def local_rebuild_preview_directory(preparation_id):
+    """Read a still-valid private preparation; never select or publish a map."""
+    if active_algo() != "slam_toolbox" or not isinstance(preparation_id, str):
+        raise ValueError("Local rebuild preview unavailable")
+    record = _LOCAL_REBUILD_PREPARATIONS.get(preparation_id)
+    if (not record or record["started"]
+            or record["generation"] != lifecycle.current()["generation"]):
+        raise ValueError("Rebuild preparation expired or started; prepare the region again")
+    return Path(record["source"])
+
+
 @_slam_command
 def start_local_rebuild_impl(preparation_id, position_confirmed=False):
     if active_algo() != "slam_toolbox":

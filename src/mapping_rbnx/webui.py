@@ -844,6 +844,16 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(*_static(p[len("/static/"):]))
             if p == "/api/checkpoints":
                 return self._json(map_ops.list_checkpoints_impl(parse_qs(urlparse(self.path).query).get("scope", ["current"])[0]))
+            if p == "/api/mapping/local_update/preview":
+                try:
+                    query = parse_qs(urlparse(self.path).query)
+                    directory = map_ops.local_rebuild_preview_directory(query.get("preparation_id", [""])[0])
+                    if query.get("image", [""])[0] == "1":
+                        return self._send(200, "image/png", (directory/"occupancy.png").read_bytes())
+                    from .grid_edits import Store
+                    return self._json(dict(Store(directory).metadata(), preview="prepared"))
+                except (ValueError, OSError, KeyError) as exc:
+                    return self._json({"ok": False, "detail": str(exc)}, 400)
             if p == "/api/mapping/status":
                 return self._json(map_ops.mapping_status_impl())
             if p == "/api/checkpoints/preview.png":
