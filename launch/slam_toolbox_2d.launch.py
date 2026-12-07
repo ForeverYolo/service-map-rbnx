@@ -107,7 +107,8 @@ def _launch_setup(context, *args, **kwargs):
     bootstrap = {name: LaunchConfiguration(name).perform(context) for name in (
         "map_file_name", "start_x", "start_y", "start_yaw",
         "anchor_odom_x", "anchor_odom_y", "anchor_odom_yaw", "sensor_signature")}
-    gate_args = []
+    gate_args = ["-p", "scan_height_guard_enabled:=" +
+                 LaunchConfiguration("scan_height_guard_enabled").perform(context)]
     for key, value in bootstrap.items():
         if value != "":
             gate_args += ["-p", f"{key}:={value}"]
@@ -157,6 +158,7 @@ def generate_launch_description() -> LaunchDescription:
     """Declare the arguments start_engine.sh passes and build the stack."""
     return LaunchDescription([
         DeclareLaunchArgument("scan_topic", default_value="/scan"),
+        DeclareLaunchArgument("scan_height_guard_enabled", default_value="false"),
         DeclareLaunchArgument("base_frame", default_value="base_link"),
         DeclareLaunchArgument("odom_frame", default_value="odom"),
         DeclareLaunchArgument("map_frame", default_value="map"),

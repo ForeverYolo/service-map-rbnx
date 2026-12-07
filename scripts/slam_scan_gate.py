@@ -39,6 +39,7 @@ class ScanGate(Node):
                     "anchor_odom_x": 0., "anchor_odom_y": 0., "anchor_odom_yaw": 0.,
                     "bootstrap_state": "waiting", "sensor_signature": "",
                     "max_scan_tilt_deg": 3., "max_scan_height_change_m": .04,
+                    "scan_height_guard_enabled": False,
                     "dropped_nonplanar_scans": 0, "dropped_missing_tf_scans": 0,
                     "bootstrap_prime_attempts": 0}
         for key, value in defaults.items():
@@ -63,7 +64,8 @@ class ScanGate(Node):
         self.subscription = self.create_subscription(LaserScan, self.p["scan_topic"], self.scan, qos_profile_sensor_data)
         self.client = self.create_client(DeserializePoseGraph, "/slam_toolbox/deserialize_map")
         self.pending = []
-        self.planarity = PlanarScanGuard(self.p["max_scan_tilt_deg"], self.p["max_scan_height_change_m"])
+        self.planarity = PlanarScanGuard(self.p["max_scan_tilt_deg"], self.p["max_scan_height_change_m"],
+            height_guard_enabled=self.p["scan_height_guard_enabled"])
         self.nonplanar_count = self.missing_tf_count = 0
         self.future = None
         self.priming = False

@@ -216,6 +216,9 @@ PYEOF
         ST_HEADING=$(read_y slam_toolbox_min_heading_rad)
         ST_BUFFER=$(read_y slam_toolbox_scan_buffer)
         ST_LOOP=$(read_y slam_toolbox_loop_search_m)
+        HEIGHT_GUARD=$(read_y scan_height_guard_enabled)
+        HEIGHT_GUARD="${HEIGHT_GUARD:-false}"
+        case "$HEIGHT_GUARD" in true|false) ;; *) echo "[start_engine] ERR: invalid scan_height_guard_enabled" >&2; exit 2 ;; esac
         ST_ARGS=""
         [ -n "$ST_TRAVEL" ] && [ "$ST_TRAVEL" != "<none>" ] && ST_ARGS="$ST_ARGS minimum_travel_distance:=$ST_TRAVEL"
         [ -n "$ST_HEADING" ] && [ "$ST_HEADING" != "<none>" ] && ST_ARGS="$ST_ARGS minimum_travel_heading:=$ST_HEADING"
@@ -286,6 +289,7 @@ PYEOF
                 fi
                 setsid ros2 launch "${MAPPING_LAUNCH_DIR:-/mapping/launch}/slam_toolbox_2d.launch.py" \
                     scan_topic:="$SCAN_TOPIC" \
+                    scan_height_guard_enabled:="$HEIGHT_GUARD" \
                     base_frame:="${BASE_FRAME:-base_link}" \
                     odom_frame:="${ODOM_FRAME:-odom}" \
                     map_mode:="mapping" \

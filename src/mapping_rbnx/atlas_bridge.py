@@ -708,6 +708,10 @@ def init(cfg: dict):
             map_frame=cfg.get("map_frame") or "map",
             use_sim_time=sim_time)
     if algo == "slam_toolbox":
+        height_guard = cfg.get("scan_height_guard_enabled", False)
+        if not isinstance(height_guard, bool):
+            return Err("scan_height_guard_enabled must be a boolean")
+        resolved["scan_height_guard_enabled"] = str(height_guard).lower()
         for key, default in (("checkpoint_area_m2",20.), ("checkpoint_min_interval_s",15.),
                              ("checkpoint_max_interval_s",60.), ("checkpoint_keep",20)):
             try:

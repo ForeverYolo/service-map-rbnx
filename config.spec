@@ -315,6 +315,15 @@ properties:
     minimum: 1
     description: Number of rolling checkpoints kept per mapping session.
 
+  scan_height_guard_enabled:
+    type: boolean
+    x-group: slam_toolbox
+    default: false
+    description: >-
+      Reject mapping scans whose odom-frame height differs from the first
+      accepted scan by more than 4 cm. Disable for deployments that permit
+      body-height changes. Tilt, invalid-transform and motion guards remain active.
+
   slam_toolbox_params:
     type: object
     x-group: slam_toolbox

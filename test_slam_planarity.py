@@ -11,7 +11,7 @@ class PlanarObservationTests(unittest.TestCase):
         self.assertIsNone(guard.check(.75, (0., 0., 0., 1.)))
 
     def test_climbing_furniture_cannot_seed_or_pollute_the_plane(self):
-        guard = PlanarScanGuard()
+        guard = PlanarScanGuard(height_guard_enabled=True)
         pitch = math.radians(12)
         self.assertIn("tilted", guard.check(.85, (0., math.sin(pitch/2), 0., math.cos(pitch/2))))
         self.assertIsNone(guard.reference_height)
@@ -29,3 +29,24 @@ class PlanarObservationTests(unittest.TestCase):
         self.assertIsNotNone(guard.check(float('nan'), (0., 0., 0., 1.)))
         self.assertIsNotNone(guard.check(.4, (0., 0., 0., 0.)))
         self.assertIsNone(guard.reference_height)
+
+    def test_disabled_height_guard_accepts_standing_crouching_and_odom_height_reset(self):
+        guard = PlanarScanGuard(height_guard_enabled=False)
+        for height in (0., .326, .15, .326, -.05, .326):
+            self.assertIsNone(guard.check(height, (0., 0., 0., 1.)))
+        self.assertIsNone(guard.reference_height)
+
+    def test_disabled_height_guard_keeps_tilt_and_invalid_transform_checks(self):
+        guard = PlanarScanGuard(height_guard_enabled=False)
+        pitch = math.radians(12.)
+        self.assertIn('tilted', guard.check(.326, (0., math.sin(pitch/2), 0., math.cos(pitch/2))))
+        self.assertIsNotNone(guard.check(float('nan'), (0., 0., 0., 1.)))
+        self.assertIsNotNone(guard.check(.326, (0., 0., 0., 0.)))
+        with self.assertRaises(ValueError):
+            PlanarScanGuard(height_guard_enabled='false')
+
+    def test_default_accepts_body_height_changes(self):
+        guard = PlanarScanGuard()
+        for height in (0., .326, .10, .326):
+            self.assertIsNone(guard.check(height, (0., 0., 0., 1.)))
+        self.assertFalse(guard.height_guard_enabled)
