@@ -719,6 +719,25 @@ input:focus {
 .candidate-item span { min-width: 0; overflow-wrap: anywhere; }
 
 
+/* Persistent protection notice: independent of the transient status chip. */
+#mapping-alert {
+  max-width: min(76ch, calc(100vw - 24px));
+  padding: 10px 14px;
+  border: 1px solid #ad7b36;
+  border-left-width: 5px;
+  border-radius: 7px;
+  background: #332718;
+  color: #ffe1a6;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#mapping-alert[hidden] { display: none; }
+#mapping-alert[data-level="error"] { background: #391e25; border-color: #e26d76; color: #ffd5d9; }
+#mapping-alert[data-level="info"] { background: #1c2e40; border-color: #609ed1; color: #d1e9ff; }
+#mapping-alert-title { display: block; font-size: 14px; }
+#mapping-alert-detail, #mapping-alert-action { font-size: 12px; }
+#mapping-alert-action { margin-top: 4px; }
+
 #checkpoint-restore {
   max-width: min(76ch, calc(100vw - 24px));
   padding: 12px 14px;

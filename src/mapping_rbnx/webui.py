@@ -201,6 +201,17 @@ def _ensure_subscriptions() -> None:
             if map_ops.active_algo() == "slam_toolbox":
                 from .grid_relay import Relay
                 node._grid_relay = Relay(node, MAP_TOPIC, MAPS_DIR, lifecycle.current, _on_grid, latched)
+                from std_msgs.msg import String
+                def on_gate_status(msg):
+                    try:
+                        data = json.loads(msg.data)
+                        if not isinstance(data, dict):
+                            return
+                        _latest["scan_gate"] = data
+                        _latest["scan_gate_at"] = time.time()
+                    except (ValueError, TypeError):
+                        log.warning("invalid scan gate status")
+                node.create_subscription(String, "/slam_scan_gate/status", on_gate_status, latched)
             else:
                 node.create_subscription(OccupancyGrid, MAP_TOPIC, _on_grid, latched)
             node.create_subscription(PoseWithCovarianceStamped, POSE_TOPIC, _on_pose, 10)
@@ -314,8 +325,8 @@ def _overlay_in_map(kind: str) -> dict:
     tf = _frame_to_map(data.get("frame", ""))
     if tf is None:
         return {"pts": [], "frame": data.get("frame", ""), "stale": True,
-                "why": "no %s -> %s transform: localization is not publishing "
-                       "the map frame" % (data.get("frame", "?"), MAP_FRAME)}
+                "why": "no %s -> %s transform: map frame transform unavailable; "
+                       "check the mapping/localization status above" % (data.get("frame", "?"), MAP_FRAME)}
     tx, ty, yaw = tf
     c, s_ = math.cos(yaw), math.sin(yaw)
     pts = [[round(tx + x * c - y * s_, 3), round(ty + x * s_ + y * c, 3)]
@@ -562,7 +573,17 @@ def _stale_inputs(now: float) -> str:
     return ""
 
 
+
+
+
+
+
+
+
+
 def _localization_trust() -> dict:
+
+
     """Whether the live pose is supported by the map, recomputed periodically.
 
     Returns {} outside localization mode; otherwise a verdict of `ok`,
@@ -706,6 +727,44 @@ def _localization_state() -> dict:
         return {"state": "waiting", "phase": "idle", "localizer": localizers.name(), "candidates": []}
     state = {"done": "converged", "running": "converging", "failed": "failed"}.get(session["state"], "waiting")
     return {**session, "state": state, "localizer": localizers.name()}
+
+
+def _mapping_health(session=None):
+    if map_ops.active_algo() != "slam_toolbox":
+        return {"level": "ok", "code": "unsupported", "title": ""}
+    from .mapping_health import mapping_health
+    if session is None:
+        active = getattr(map_ops, "_SLAM_SESSION", None)
+        session = active.status() if active is not None else {}
+    health = mapping_health(session, _latest.get("scan_gate"), _latest.get("scan_gate_at", 0.))
+    scan = _latest.get("scan")
+    if (health["code"] == "healthy" and _webui_node is not None and scan
+            and time.time() - session.get("started_at", time.time()) >= 5.
+            and _frame_to_map(scan.get("frame", "")) is None):
+        return {"level": "warning", "code": "map_tf_unavailable", "title": "Map transform unavailable; scan overlay hidden",
+                "detail": "Scans are still being sent to SLAM, but scan-to-map TF is unavailable. The robot pose cannot be verified.",
+                "action": "Check the mapping engine and TF logs. This alone does not indicate a stopped lidar or failed localization."}
+    return health
+
+
+_mapping_notice_signature = None
+
+
+def _record_mapping_health():
+    global _mapping_notice_signature
+    health = _mapping_health()
+    signature = (health["level"], health["code"], health.get("cause", ""))
+    if signature == _mapping_notice_signature:
+        return
+    previous = _mapping_notice_signature
+    _mapping_notice_signature = signature
+    if health["level"] in {"warning", "error"}:
+        _log_add("protection", health["title"] + "：" + health.get("detail", ""))
+    elif previous and previous[0] in {"warning", "error"}:
+        if health["code"] == "healthy":
+            _log_add("protection", "Mapping warning cleared; scan input has recovered.")
+        else:
+            _log_add("protection", "Mapping status changed: " + health["code"] + "; the previous warning remains in the log.")
 
 
 def _list_saved_maps() -> list[dict]:
@@ -894,6 +953,7 @@ class _Handler(BaseHTTPRequestHandler):
                       "generation": live.get("generation", 0), "checkpoint_restore": restore}
                 if map_ops.active_algo() == "slam_toolbox":
                     st["mapping_session"] = map_ops.mapping_status_impl()
+                    st["mapping_health"] = _mapping_health(st["mapping_session"])
                 relay = getattr(_webui_node, "_grid_relay", None)
                 if relay is not None and not restore["preview"]:
                     st["navigation_grid"] = dict(relay.status)

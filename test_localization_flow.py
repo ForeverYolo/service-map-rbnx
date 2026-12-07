@@ -133,6 +133,23 @@ class LocalizationFlowTests(unittest.TestCase):
         self.wait(flow, 'failed')
         self.assertEqual(backend.handed, [])
 
+    def test_failure_detail_and_stage_survive_a_successful_retry(self):
+        flow, first, second = LocalizationFlow(), Backend(), Backend()
+        first.verify_ok = False
+        with self.assertLogs('mapping_rbnx.localization_flow', level='ERROR') as logs:
+            flow.start(first, 'test_3f', 1)
+            self.assertTrue(first.cleaned.wait(1))
+        failure = flow.snapshot()['last_failure']
+        self.assertEqual(failure['detail'], 'laser disagrees')
+        self.assertEqual(failure['stage'], 'verifying')
+        self.assertIn('map_id=test_3f', logs.output[0])
+        self.assertIn('stage=verifying', logs.output[0])
+        flow.start(second, 'test_3f', 2)
+        self.wait(flow, 'ready')
+        self.assertEqual(flow.snapshot()['last_failure'], failure)
+        failure['detail'] = 'changed by reader'
+        self.assertEqual(flow.snapshot()['last_failure']['detail'], 'laser disagrees')
+
     def test_filter_timeout_keeps_manual_selection_available(self):
         flow, backend = LocalizationFlow(), Backend(match(.9,.88))
         backend.filter = lambda run: (None, 'timeout')

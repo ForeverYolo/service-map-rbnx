@@ -219,7 +219,7 @@ function localizationProgress() {
   const phase = loc.phase || "idle";
   const [title, detail] = progress[phase] || progress.idle;
   return {key: phase, title: phase === "choosing" && CANDIDATES.length ? title + " · " + CANDIDATES.length + " candidates" : title,
-    detail: phase === "choosing" && loc.filter_state === "stopped" ? loc.detail : detail,
+    detail: (phase === "failed" || (phase === "choosing" && loc.filter_state === "stopped")) && loc.detail ? loc.detail : detail,
     busy: ["restarting", "searching", "verifying", "starting"].includes(phase),
     since: (loc.phase_started_at || loc.started_at || 0) * 1000,
     action: phase === "choosing" && CANDIDATES.length > 0};
@@ -683,6 +683,17 @@ async function confirmCheckpointRestore() {
   }
 }
 
+function renderMappingHealth(health) {
+  const panel = document.getElementById("mapping-alert");
+  if (!panel) return;
+  panel.hidden = !health || health.level === "ok";
+  if (panel.hidden) return;
+  panel.dataset.level = health.level;
+  document.getElementById("mapping-alert-title").textContent = health.title || "Mapping status warning";
+  document.getElementById("mapping-alert-detail").textContent = health.detail || "";
+  document.getElementById("mapping-alert-action").textContent = health.action || "";
+}
+
 async function poll() {
   try {
     const request = ++POLL_SEQUENCE;
@@ -712,6 +723,10 @@ async function poll() {
     syncCandidates(s);
     applyMode();
     renderCheckpointState(s.mapping_session);
+    renderMappingHealth(s.mapping_health || (s.engine === "slam_toolbox" ? {
+      level: "warning", title: "Mapping protection status unavailable",
+      detail: "Restart the mapping service to enable status reporting. Refreshing this page does not update the running backend."
+    } : null));
     applyTrust();
     renderCheckpointRestore(s.checkpoint_restore);
     if (LOCAL_REBUILD.active) syncLocalRebuild();
@@ -747,6 +762,13 @@ async function poll() {
   } catch (e) {
     STALE = true;
     setStatus("disconnected");
+    if (CURENGINE === "slam_toolbox") {
+      const previous = MI?.mapping_health;
+      renderMappingHealth(previous?.level === "error" ? {...previous,
+        action: (previous.action || "") + " The latest status is temporarily unavailable."} : {
+        level: "warning", title: "Cannot read the latest mapping status",
+        detail: "The map may be outdated. Check the mapping service connection."});
+    }
     renderLocalizationProgress();
   }
 }

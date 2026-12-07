@@ -23,10 +23,12 @@ from sensor_msgs.msg import LaserScan
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from tf2_msgs.msg import TFMessage
 from std_srvs.srv import Trigger
+from std_msgs.msg import String
 from slam_toolbox.srv import DeserializePoseGraph
 from tf2_ros import Buffer, TransformListener
 from mapping_rbnx.slam_motion import advance, tuple_from_transform
 from mapping_rbnx.slam_planarity import PlanarScanGuard
+from mapping_rbnx.mapping_health import ScanTelemetry
 
 
 class ScanGate(Node):
@@ -45,6 +47,11 @@ class ScanGate(Node):
         for key, value in defaults.items():
             self.declare_parameter(key, value)
         self.p = {key: self.get_parameter(key).value for key in defaults}
+        self.telemetry = ScanTelemetry()
+        from rclpy.qos import DurabilityPolicy
+        self.status_publisher = self.create_publisher(String, "/slam_scan_gate/status",
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.buffer = Buffer(cache_time=Duration(seconds=60))
         self.listener = TransformListener(self.buffer, self)
         self.publisher = self.create_publisher(LaserScan, self.p["output_topic"],
@@ -76,8 +83,17 @@ class ScanGate(Node):
         self.failed = False
         self.pose_subscription = self.create_subscription(PoseWithCovarianceStamped,"/pose",self.prime,20)
         self.timer = self.create_timer(.02, self.tick)
+        self.status_timer = self.create_timer(1., self.publish_status)
         if self.ready:
             self.set_state("ready")
+
+    def publish_status(self):
+        data = self.telemetry.snapshot()
+        data.update(dropped_nonplanar_scans=self.nonplanar_count,
+                    dropped_missing_tf_scans=self.missing_tf_count,
+                    height_guard_enabled=self.p["scan_height_guard_enabled"],
+                    reference_height=self.planarity.reference_height)
+        self.status_publisher.publish(String(data=json.dumps(data, allow_nan=False)))
 
     def map_transform(self,t):
         return t.header.frame_id==self.p["map_frame"] and t.child_frame_id==self.p["odom_frame"]
@@ -111,8 +127,10 @@ class ScanGate(Node):
     def set_state(self, state):
         from rclpy.parameter import Parameter
         self.set_parameters([Parameter("bootstrap_state", value=state)])
+        self.telemetry.bootstrap_state = state
 
     def scan(self, msg):
+        self.telemetry.input()
         if self.failed:
             return
         # Always queue briefly: TF for this exact acquisition time often
@@ -135,6 +153,7 @@ class ScanGate(Node):
                     return False
                 self.pending.pop(0)
                 self.missing_tf_count += 1
+                self.telemetry.reject("扫描时间戳对应的 TF 不可用（等待超过 0.5 秒）")
                 self.set_parameters([Parameter("dropped_missing_tf_scans",value=self.missing_tf_count)])
                 continue
             q = transform.transform.rotation
@@ -143,6 +162,7 @@ class ScanGate(Node):
                 return True
             self.pending.pop(0)
             self.nonplanar_count += 1
+            self.telemetry.reject(reason)
             self.set_parameters([Parameter("dropped_nonplanar_scans",value=self.nonplanar_count)])
             if self.nonplanar_count == 1 or self.nonplanar_count % 50 == 0:
                 self.get_logger().warning(f"Rejected nonplanar 2D scan: {reason}; total={self.nonplanar_count}")
@@ -158,6 +178,7 @@ class ScanGate(Node):
         self.try_load()
         if self.ready and self.pending and not self.failed:
             self.publisher.publish(self.pending.pop(0))
+            self.telemetry.forward()
 
     def prime(self,msg):
         if self.priming and not self.failed and msg.header.stamp==self.anchor_scan.header.stamp:
@@ -183,6 +204,7 @@ class ScanGate(Node):
         # Retry the original observation, never invent a new acquisition stamp
         # or move the verified seed while awaiting its native acknowledgment.
         self.publisher.publish(self.anchor_scan)
+        self.telemetry.forward()
         self.last_prime_send=now
         self.prime_attempts+=1
         from rclpy.parameter import Parameter
