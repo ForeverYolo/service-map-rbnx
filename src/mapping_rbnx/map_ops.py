@@ -61,7 +61,7 @@ def _sqlite_quick_check(db_path: str) -> tuple[bool, str]:
     """Return whether db_path is a readable SQLite database.
 
     RTAB-Map stores maps in SQLite. Loading a partially-copied live DB can
-    crash rtabmap, so validate before exposing or loading a saved map.
+    crash rtabmap, so validate before loading a saved map.
     """
     if not os.path.isfile(db_path):
         return False, "missing rtabmap.db"
@@ -74,6 +74,25 @@ def _sqlite_quick_check(db_path: str) -> tuple[bool, str]:
         finally:
             con.close()
     except Exception as e:  # noqa: BLE001
+        return False, str(e)
+
+
+def _sqlite_listing_check(db_path: str) -> tuple[bool, str]:
+    """Read the catalog for listing; loading still checks all database pages.
+
+    quick_check scans even large image/scan payloads. Opening the library must
+    not repeat that work for every saved RTAB-Map map, including other engines.
+    Catalog readability is only a preliminary check, not an integrity verdict.
+    """
+    try:
+        con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro",
+                              uri=True, timeout=0.1)
+        try:
+            con.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
+            return True, "database catalog readable; full validation on load"
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError) as e:
         return False, str(e)
 
 
@@ -796,6 +815,8 @@ def list_maps_impl() -> dict:
             has_artifact = all(os.path.isfile(f) for f in graph)
             if not has_artifact:
                 artifact_ok, artifact_detail = False, "missing spatial artifact"
+            elif engine_name == "rtabmap":
+                artifact_ok, artifact_detail = _sqlite_listing_check(db)
             elif ops is not None:
                 artifact_ok, artifact_detail = ops.graph_ready(d)
             else:
