@@ -60,7 +60,19 @@ endif()
 find_library(LOCALIZATION_LIBRARY localization_slam_toolbox HINTS "${ROS_PREFIX}/lib" REQUIRED)
 find_library(COMMON_LIBRARY toolbox_common HINTS "${ROS_PREFIX}/lib" REQUIRED)
 set(LOCALIZATION_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../slam_localization")
-add_executable(map_slam_localization_node "${LOCALIZATION_SOURCE}/main.cpp")
+add_library(slam_sparse_chains OBJECT "${LOCALIZATION_SOURCE}/sparse_chains.cpp")
+target_compile_features(slam_sparse_chains PRIVATE cxx_std_17)
+target_include_directories(slam_sparse_chains PRIVATE ${EIGEN3_INCLUDE_DIRS})
+ament_target_dependencies(slam_sparse_chains slam_toolbox)
+set_target_properties(slam_sparse_chains PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(slam_saved_graph_matching SHARED $<TARGET_OBJECTS:slam_sparse_chains>)
+set_target_properties(slam_saved_graph_matching PROPERTIES OUTPUT_NAME slam_sparse_chains)
+target_link_libraries(slam_saved_graph_matching ${KARTO_LIBRARY} ${Boost_LIBRARIES} tbb)
+# Localization links this definition directly; saved-map mapping loads the same
+# implementation into its SLAM process without changing system libraries.
+set(SPARSE_CHAIN_SYMBOL "_ZN5karto11MapperGraph14FindNearChainsEPNS_18LocalizedRangeScanE")
+add_executable(map_slam_localization_node "${LOCALIZATION_SOURCE}/main.cpp" $<TARGET_OBJECTS:slam_sparse_chains>)
+target_link_options(map_slam_localization_node PRIVATE "-Wl,--export-dynamic-symbol=${SPARSE_CHAIN_SYMBOL}")
 target_compile_features(map_slam_localization_node PRIVATE cxx_std_17)
 target_include_directories(map_slam_localization_node PRIVATE ${EIGEN3_INCLUDE_DIRS})
 ament_target_dependencies(map_slam_localization_node slam_toolbox)
@@ -80,4 +92,21 @@ if(BUILD_TESTING)
   set_tests_properties(localization_upstream_turn_regression localization_fixed_turn_regression localization_configured_heading PROPERTIES
     ENVIRONMENT "ROS_DOMAIN_ID=187;ROS_LOCALHOST_ONLY=1;RMW_IMPLEMENTATION=rmw_fastrtps_cpp;ROS_LOG_DIR=/tmp/mapping-heading-tests"
     TIMEOUT 30 RUN_SERIAL TRUE)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(test_saved_chains "${LOCALIZATION_SOURCE}/test_saved_chains.cpp")
+  target_compile_features(test_saved_chains PRIVATE cxx_std_17)
+  target_include_directories(test_saved_chains PRIVATE ${EIGEN3_INCLUDE_DIRS})
+  ament_target_dependencies(test_saved_chains slam_toolbox)
+  target_link_libraries(test_saved_chains ${KARTO_LIBRARY} ${Boost_LIBRARIES} tbb dl)
+  foreach(variant upstream fixed)
+    add_test(NAME localization_saved_chains_${variant} COMMAND test_saved_chains
+      $<TARGET_FILE:slam_region_tool> "${CMAKE_CURRENT_BINARY_DIR}/saved-chain-${variant}" ${variant})
+  endforeach()
+  # Test both the unmodified dependency and the package's mapping-process load
+  # path with the same binary and inputs. These tests never initialize ROS.
+  set_tests_properties(localization_saved_chains_upstream PROPERTIES ENVIRONMENT "LD_PRELOAD=")
+  set_tests_properties(localization_saved_chains_fixed PROPERTIES
+    ENVIRONMENT "LD_PRELOAD=$<TARGET_FILE:slam_saved_graph_matching>")
 endif()

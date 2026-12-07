@@ -97,6 +97,23 @@ def regional_rebuild_environment(enabled):
     return {"LD_PRELOAD": preload}
 
 
+def mapping_process_environment(regional, source_graph):
+    """Handle sparse saved graphs in the SLAM process, not the scan/TF helpers."""
+    if regional:
+        # Regional matching already walks actual StateId keys and has its own
+        # empty-reference policy. Do not override it with ordinary matching.
+        return regional_rebuild_environment(True)
+    if not source_graph:
+        return {}
+    library = os.path.join(_PKG_DIR, "rbnx-build", "slam-graph-tool", "libslam_sparse_chains.so")
+    if not os.path.isfile(library):
+        raise RuntimeError("build the saved-graph chain adapter before continuing mapping")
+    preload = library
+    if os.environ.get("LD_PRELOAD"):
+        preload += ":" + os.environ["LD_PRELOAD"]
+    return {"LD_PRELOAD": preload}
+
+
 def _launch_setup(context, *args, **kwargs):
     """Build the node list. Side effects: none."""
     scan_topic = LaunchConfiguration("scan_topic").perform(context)
@@ -128,8 +145,9 @@ def _launch_setup(context, *args, **kwargs):
         if value != "":
             gate_args += ["-p", f"{key}:={value}"]
     slam_params["scan_topic"] = "/slam_toolbox/input_scan"
-    rebuild_env = regional_rebuild_environment(
-        LaunchConfiguration("regional_rebuild").perform(context).lower() == "true")
+    rebuild_env = mapping_process_environment(
+        LaunchConfiguration("regional_rebuild").perform(context).lower() == "true",
+        bootstrap["map_file_name"])
     # The two adapters are standalone scripts under scripts/, not ros2
     # entrypoints registered in a setup.py, so they are run the same way
     # rtabmap_2d.launch.py runs tf_to_pose: ExecuteProcess with python3.

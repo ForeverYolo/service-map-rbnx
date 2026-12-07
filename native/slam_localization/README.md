@@ -1,4 +1,4 @@
-# Rotation-aware SLAM Toolbox localization
+# SLAM Toolbox localization and saved-graph compatibility
 
 SLAM Toolbox 2.6.10's localization callback calls `shouldProcessScan`, whose
 outer motion gate checks translation but not heading. With insufficient
@@ -12,10 +12,33 @@ normalized heading change. The configured ROS parameters `minimum_travel_distanc
 the degree-returning Karto heading getter in 2.6.10. Time interval, throttle, pause, first scan/reset and
 five-callback warm-up behavior remain. Gate state belongs to each node.
 
-Matching, candidate discovery, optimization, map loading, ROS interfaces,
-subscription QoS and map redraw frequency stay in the upstream implementation.
+Candidate discovery, matching scores/search, optimization, map loading, ROS
+interfaces, subscription QoS and map redraw frequency stay upstream. The
+historical-chain assembly also handles sparse per-sensor StateIds as described
+below.
 Mapping executables and RTAB-Map are not replaced. Admitting a turn does not
 guarantee a correct match or absolute localization accuracy.
+
+## Saved graphs after scan retirement
+
+Retiring empty scans preserves retained poses, UniqueIds and per-sensor
+StateIds. Karto 2.6.10 nevertheless uses the remaining scan count as an exclusive
+StateId bound in `FindNearChains`. Sparse numbering can truncate forward walks,
+produce overlapping chains and fail to exclude the current scan's own chain.
+A connected, cold-loadable map can therefore still trigger expensive repeated
+associations after restart.
+
+`sparse_chains.cpp` walks the actual ordered graph index for each sensor. It
+retains upstream near-candidate discovery, geometric stopping conditions,
+chronological ordering and current-chain exclusion. It does not cap candidate
+counts, change match thresholds, disable response expansion, renumber scans,
+rewrite saved maps or alter retained poses/constraints.
+
+The localization executable links this definition directly. Continuing mapping
+from a saved graph loads the same package-owned implementation only into the
+SLAM process. Fresh mapping loads no adapter. Pending regional rebuilds keep
+their existing region-specific adapter, whose traversal already uses actual
+index keys. Python scan/TF adapters and RTAB-Map receive no new preload.
 
 ## Build and use
 
@@ -45,7 +68,11 @@ minimum interval, reset, invalid poses and independent node state.
 Integration checks call the installed upstream callback and the fixed
 callback with identical synthetic TF/scans: upstream skips pure rotation,
 while the fixed callback admits it; a second heading threshold checks that ROS configuration is honored. Matching is intercepted at `addScan`;
-these tests prove admission behavior, not scan-matching accuracy. They run in
+these tests prove admission behavior, not scan-matching accuracy. Synthetic
+two-sensor maps additionally pass through empty-scan retirement and independent
+cold loading. Tests cover dense-map equivalence, sparse-map reference coverage,
+repeated-chain prevention, current-chain exclusion and unchanged retained poses.
+An unmodified-upstream test reproduces the same sparse-ID defect. They run in
 an isolated local ROS domain with no robot connections or real map inputs.
 
 Upstream reference:
