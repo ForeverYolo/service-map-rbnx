@@ -187,7 +187,7 @@ class RelocalizationHandoverTests(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "launch",
                                "slam_toolbox_localization.launch.py"), encoding="utf-8") as fh:
             src = fh.read()
-        self.assertIn("localization_slam_toolbox_node", src)
+        self.assertIn("map_slam_localization_node", src)
         self.assertIn('"do_loop_closing": False', src)
         self.assertIn('"map_start_pose"', src)
 

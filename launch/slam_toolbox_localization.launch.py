@@ -43,6 +43,15 @@ def _mapping_launch_module():
 slam_toolbox_params = _mapping_launch_module().slam_toolbox_params
 
 
+def _localization_node(params):
+    """Use the mapping package's rotation-aware localization node."""
+    kwargs = dict(name="slam_toolbox", output="screen", parameters=[params])
+    executable = os.path.join(_PKG_DIR, "rbnx-build", "slam-graph-tool", "map_slam_localization_node")
+    if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
+        raise RuntimeError("Build the mapping localization adapter: bash scripts/build_slam_graph_tool.sh")
+    return Node(executable=executable, **kwargs)
+
+
 def _nodes(context, *args, **kwargs):
     """Build the node list with the arguments resolved to plain Python values."""
     cfg = {k: LaunchConfiguration(k).perform(context) for k in (
@@ -84,8 +93,7 @@ def _nodes(context, *args, **kwargs):
     # which looks exactly like a robot frozen at the map origin.
     sim_time = "true" if use_sim_time else "false"
     return [
-        Node(package="slam_toolbox", executable="localization_slam_toolbox_node",
-             name="slam_toolbox", output="screen", parameters=[params]),
+        _localization_node(params),
         ExecuteProcess(
             cmd=["python3", os.path.join(_PKG_DIR, "scripts", "tf_to_pose.py"),
                  "--ros-args",

@@ -162,6 +162,9 @@ case "$TARGET" in
         fi
         [[ "$missing" == "1" ]] && exit 1
         echo "[build] host rtabmap OK ($(ros2 pkg prefix rtabmap_slam))"
+        if ros2 pkg prefix slam_toolbox >/dev/null 2>&1; then
+            bash "$PKG/scripts/build_slam_graph_tool.sh"
+        fi
         ;;
 
     *)
