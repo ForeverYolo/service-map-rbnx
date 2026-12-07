@@ -145,19 +145,13 @@ class TransactionTests(unittest.TestCase):
 
 
 class ProcessLifecycleTests(unittest.TestCase):
-    def test_slam_service_clients_are_released_on_success_and_timeout(self):
-        from concurrent.futures import Future
-        from unittest.mock import Mock
+    def test_slam_calls_use_owned_service_executor(self):
+        from unittest.mock import Mock, patch
         from mapping_rbnx.engines import _call_service
-        for complete in (True,False):
-            node=Mock();client=node.create_client.return_value
-            client.wait_for_service.return_value=True
-            future=Future();client.call_async.return_value=future
-            if complete:future.set_result('saved')
-            ok,response=_call_service(node,object,'/test',object(),.01)
-            self.assertEqual(ok,complete)
-            node.destroy_client.assert_called_once_with(client)
-            if not complete:self.assertTrue(future.cancelled())
+        node, request = Mock(), object()
+        with patch('mapping_rbnx.ros_runtime.call_service', return_value=(True, 'saved')) as call:
+            self.assertEqual(_call_service(node, object, '/test', request, .01), (True, 'saved'))
+            call.assert_called_once_with(node, object, '/test', request, .01)
 
     def test_stopping_an_engine_reaps_active_group_and_accepts_zombies(self):
         import subprocess,sys

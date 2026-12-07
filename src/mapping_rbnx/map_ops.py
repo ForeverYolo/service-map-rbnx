@@ -128,6 +128,9 @@ def _get_node():
     global _node
     with _node_lock:
         if _node is not None:
+            spin = getattr(_node, "_robonix_spin", None)
+            if spin is not None and not spin.is_alive():
+                raise RuntimeError("mapping ROS executor stopped; restart the mapping service before continuing")
             return _node
         try:
             import rclpy
@@ -818,20 +821,30 @@ class _LocalizationBackend:
             from sensor_msgs.msg import LaserScan
             from rclpy.qos import qos_profile_sensor_data
             self.odom_buffer = tf2_ros.Buffer(cache_time=Duration(seconds=60))
-            self.odom_listener = tf2_ros.TransformListener(self.odom_buffer, self.node, spin_thread=False)
             self.first_poses = deque(maxlen=20)
             self.scans = OrderedDict()
             def scan_sample(msg):
                 self.scans[(msg.header.stamp.sec,msg.header.stamp.nanosec)] = msg
                 while len(self.scans)>300:
                     self.scans.popitem(last=False)
-            self.scan_subscription = self.node.create_subscription(LaserScan, self.ops._scan_topic,
-                scan_sample, qos_profile_sensor_data)
-            self.pose_subscription = self.node.create_subscription(PoseWithCovarianceStamped, "/pose", self.first_poses.append, 20)
-            self.filter_subscription = self.node.create_subscription(PoseWithCovarianceStamped,
-                localizers.POSE_TOPIC, lambda msg: setattr(self, "filter_message", msg), 20)
+            def setup(receiver_node):
+                self.odom_listener = tf2_ros.TransformListener(self.odom_buffer, receiver_node, spin_thread=False)
+                receiver_node.create_subscription(LaserScan, self.ops._scan_topic,
+                    scan_sample, qos_profile_sensor_data)
+                receiver_node.create_subscription(PoseWithCovarianceStamped, "/pose", self.first_poses.append, 20)
+                receiver_node.create_subscription(PoseWithCovarianceStamped,
+                    localizers.POSE_TOPIC, lambda msg: setattr(self, "filter_message", msg), 20)
+            def teardown():
+                listener = getattr(self, "odom_listener", None)
+                if listener is not None:
+                    listener.unregister()
+            from .ros_runtime import ObservationWorker
+            self.observation_worker = ObservationWorker(self.node, setup, teardown)
 
     def match(self, run):
+        observer = getattr(self, "observation_worker", None)
+        if observer is not None:
+            observer.check()
         # A saved partial graph needs wider hypothesis retention. Do not alter
         # the mature ordinary-localization or any RTAB path.
         search = ({"fine_candidate_budget": 256}
@@ -893,6 +906,9 @@ class _LocalizationBackend:
         localizers.stop()
 
     def verify(self, run, pose):
+        observer = getattr(self, "observation_worker", None)
+        if observer is not None:
+            observer.check()
         if self.target_mode == "mapping":
             from .slam_motion import advance, tuple_from_transform
             from rclpy.time import Time
@@ -929,6 +945,9 @@ class _LocalizationBackend:
         return _confirm_against_map(self.node, self.grid, pose, require_scan=True)
 
     def handover(self, run, pose):
+        observer = getattr(self, "observation_worker", None)
+        if observer is not None:
+            observer.check()
         self.engine_started = True
         with _SLAM_OPERATION:
             if self.target_mode == "mapping":
@@ -1040,13 +1059,9 @@ class _LocalizationBackend:
                 if self.target_mode == "mapping":
                     _slam_session().suspend()
                     lifecycle.set_mode("localization")
-        listener = getattr(self, "odom_listener", None)
-        if listener is not None:
-            listener.unregister()
-        for name in ("scan_subscription", "pose_subscription", "filter_subscription"):
-            subscription = getattr(self, name, None)
-            if subscription is not None:
-                self.node.destroy_subscription(subscription)
+        observer = getattr(self, "observation_worker", None)
+        if observer is not None:
+            observer.close()
         private_grid = getattr(self, "reentry_grid", None)
         if private_grid is not None:
             private_grid.cleanup()

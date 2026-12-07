@@ -202,28 +202,9 @@ def _stop_process(pid: int, timeout_s: float = 12.0) -> bool:
 
 
 def _call_service(node, srv_type, name: str, request, timeout_s: float):
-    """Call a ROS service, returning (ok, response_or_detail). Kept local so
-    this module does not import map_ops (which imports this one)."""
-    client = None
-    try:
-        client = node.create_client(srv_type, name)
-        if not client.wait_for_service(timeout_sec=min(timeout_s, 10.0)):
-            return False, f"service {name} unavailable"
-        future = client.call_async(request)
-        completed = threading.Event()
-        future.add_done_callback(lambda _: completed.set())
-        if not completed.wait(timeout_s):
-            future.cancel()
-            return False, f"service {name} timed out after {timeout_s:.0f}s"
-        return True, future.result()
-    except Exception as e:  # noqa: BLE001
-        return False, f"service {name} raised {e}"
-    finally:
-        if client is not None:
-            try:
-                node.destroy_client(client)
-            except Exception:
-                log.debug("service client was already destroyed during shutdown", exc_info=True)
+    """Call from an owned executor; shared map callbacks cannot strand replies."""
+    from .ros_runtime import call_service
+    return call_service(node, srv_type, name, request, timeout_s)
 
 
 def _saved_bounds(map_dir: str):
