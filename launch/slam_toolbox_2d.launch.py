@@ -47,7 +47,9 @@ def slam_toolbox_params(*, scan_topic, base_frame, odom_frame, map_frame, use_si
         "resolution": resolution,
         "max_laser_range": max_laser_range,
         "transform_publish_period": 0.02,
-        "map_update_interval": 1.0,
+        # Keep live mapping responsive; saved-map localization needs less
+        # frequent grid reconstruction, independently of scan matching / TF.
+        "map_update_interval": 10.0 if mode == "localization" else 1.0,
         # Scan matching. slam_toolbox's stock values assume a robot that covers
         # ground; an indoor platform creeping at ~0.15 m/s adds a node only every
         # 1.5 s at the stock 0.2 m, and the running window then spans the whole
