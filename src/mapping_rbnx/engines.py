@@ -646,6 +646,9 @@ class SlamToolboxOps:
             if not all(math.isfinite(float(v)) for v in (*pose, *anchor_odom)):
                 return False, "mapping pose and odometry must be finite"
             args = [f"map_file_name:={os.path.join(map_dir, SLAM_TOOLBOX_STEM)}"]
+            from .slam_regions import pending_update
+            if pending_update(map_dir):
+                args.append("regional_rebuild:=true")
             import yaml
             with open(os.path.join(map_dir,"occupancy.yaml"),encoding="utf-8") as f:
                 resolution = float(yaml.safe_load(f)["resolution"])

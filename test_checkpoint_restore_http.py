@@ -80,5 +80,23 @@ class CheckpointRestoreHttpTests(unittest.TestCase):
             self.get('/api/checkpoints?scope=all')
             listing.assert_called_with('all')
 
+    def test_local_rebuild_http_forwards_exact_polygon(self):
+        polygon=[[0,0],[2,0],[0,2]]
+        with patch.object(map_ops,'prepare_local_rebuild_impl',return_value={'ok':True,'detail':'prepared','temporary':True,'preparation_id':'token'}) as prepare:
+            self.assertTrue(self.post('/api/mapping/local_update',{'base_map_id':'base','polygon':polygon})['ok'])
+            prepare.assert_called_once_with('base',None,polygon=polygon)
 
+    def test_local_rebuild_start_http_requires_explicit_placement_and_preparation(self):
+        with patch.object(map_ops,'start_local_rebuild_impl',return_value={'ok':True}) as start, patch.object(map_ops,'start_mapping_impl') as ordinary:
+            self.post('/api/mapping/start',{'preparation_id':'token','position_confirmed':True})
+            start.assert_called_once_with('token',True);ordinary.assert_not_called()
+            start.reset_mock()
+            out=self.post('/api/mapping/start',{'preparation_id':'token','base_map_id':'other','position_confirmed':True})
+            self.assertFalse(out['ok']);start.assert_not_called();ordinary.assert_not_called()
 
+    def test_local_rebuild_http_rejects_self_intersection(self):
+        import urllib.error
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post('/api/mapping/local_update',{'base_map_id':'base','map_id':'branch','polygon':[[0,0],[2,2],[0,2],[2,0]]})
+        self.assertEqual(caught.exception.code,400)
+        self.assertIn('self-intersect',json.load(caught.exception)['detail'])

@@ -954,20 +954,24 @@ class _Handler(BaseHTTPRequestHandler):
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self._json({"ok": False, "detail": "expected application/json"}, 400)
                 try:
-                    from .slam_regions import prepare
-                    with map_ops._SLAM_COMMAND:
-                        out = prepare(MAPS_DIR, body.get("base_map_id", ""),
-                            body.get("map_id", ""), body.get("bounds"))
+                    out = map_ops.prepare_local_rebuild_impl(body.get("base_map_id", ""),
+                        body.get("bounds"), polygon=body.get("polygon"))
                     _log_add("mapping", out["detail"])
-                    return self._json(out)
+                    return self._json(out, 200 if out.get("ok") else 400)
                 except (OSError, ValueError, RuntimeError) as exc:
                     return self._json({"ok": False, "detail": str(exc)}, 400)
             if p in {"/api/mapping/start", "/api/checkpoints/create", "/api/checkpoints/restore", "/api/checkpoints/restore/confirm"}:
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self._json({"ok": False, "detail": "expected application/json"}, 400)
                 if p == "/api/mapping/start":
-                    out = map_ops.start_mapping_impl(body.get("base_map_id", ""), bool(body.get("has_initial_pose", False)),
-                        float(body.get("x", 0.)), float(body.get("y", 0.)), float(body.get("theta", 0.)))
+                    if "preparation_id" in body:
+                        if body.get("base_map_id") or body.get("has_initial_pose"):
+                            out = {"ok": False, "detail": "Do not mix a rebuild preparation with a named map or initial pose."}
+                        else:
+                            out = map_ops.start_local_rebuild_impl(body.get("preparation_id"), body.get("position_confirmed", False))
+                    else:
+                        out = map_ops.start_mapping_impl(body.get("base_map_id", ""), bool(body.get("has_initial_pose", False)),
+                            float(body.get("x", 0.)), float(body.get("y", 0.)), float(body.get("theta", 0.)))
                 elif p == "/api/checkpoints/create":
                     out = map_ops.checkpoint_impl()
                 elif p == "/api/checkpoints/restore/confirm":

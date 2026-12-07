@@ -82,6 +82,19 @@ def slam_toolbox_params(*, scan_topic, base_frame, odom_frame, map_frame, use_si
     }
 
 
+def regional_rebuild_environment(enabled):
+    """Preload the adapter into this mapping node only, never adapters/localization."""
+    if not enabled:
+        return {}
+    library = os.path.join(_PKG_DIR, "rbnx-build", "slam-graph-tool", "libslam_rebuild_matching.so")
+    if not os.path.isfile(library):
+        raise RuntimeError("build the regional-rebuild matching adapter before starting this preparation")
+    preload = library
+    if os.environ.get("LD_PRELOAD"):
+        preload += ":" + os.environ["LD_PRELOAD"]
+    return {"LD_PRELOAD": preload}
+
+
 def _launch_setup(context, *args, **kwargs):
     """Build the node list. Side effects: none."""
     scan_topic = LaunchConfiguration("scan_topic").perform(context)
@@ -113,6 +126,8 @@ def _launch_setup(context, *args, **kwargs):
         if value != "":
             gate_args += ["-p", f"{key}:={value}"]
     slam_params["scan_topic"] = "/slam_toolbox/input_scan"
+    rebuild_env = regional_rebuild_environment(
+        LaunchConfiguration("regional_rebuild").perform(context).lower() == "true")
     # The two adapters are standalone scripts under scripts/, not ros2
     # entrypoints registered in a setup.py, so they are run the same way
     # rtabmap_2d.launch.py runs tf_to_pose: ExecuteProcess with python3.
@@ -126,6 +141,7 @@ def _launch_setup(context, *args, **kwargs):
         # The engine's grid goes through map_cover_robot, which publishes /map.
         Node(package="slam_toolbox", executable="async_slam_toolbox_node",
              name="slam_toolbox", output="screen", parameters=[slam_params],
+             additional_env=rebuild_env,
              remappings=[("/map", "/slam_toolbox/map"),
                          ("/tf", "/slam_toolbox/internal_tf"),
                          ("/map_metadata", "/slam_toolbox/map_metadata")]),
@@ -165,6 +181,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("map_mode", default_value="mapping"),
         DeclareLaunchArgument("map_file_name", default_value=""),
+        DeclareLaunchArgument("regional_rebuild", default_value="false"),
         DeclareLaunchArgument("sensor_signature", default_value=""),
         *[DeclareLaunchArgument(name, default_value="0.0") for name in (
             "start_x", "start_y", "start_yaw", "anchor_odom_x", "anchor_odom_y", "anchor_odom_yaw")],

@@ -1,3 +1,142 @@
+// Local rebuild shares the main canvas and dock; source preview never changes ROS.
+const LOCAL_REBUILD = {active:false, serial:0, meta:null, image:null, points:[], closed:false,
+  mode:'polygon', anchor:null, preparation:'', busy:false, generation:null, view:null};
+const lrEl = id => document.getElementById('local-'+id);
+function localMessage(message) { lrEl('status').textContent = message; }
+function localShapeError(points) {
+  if (points.length<3 || points.length>128) return 'Select 3 to 128 vertices.';
+  const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  const on=(p,a,b)=>Math.abs(cross(a,b,p))<1e-10&&[0,1].every(k=>p[k]>=Math.min(a[k],b[k])-1e-10&&p[k]<=Math.max(a[k],b[k])+1e-10);
+  const hits=(a,b,c,d)=>((cross(a,b,c)*cross(a,b,d)<0&&cross(c,d,a)*cross(c,d,b)<0)||on(c,a,b)||on(d,a,b)||on(a,c,d)||on(b,c,d));
+  let area=0;
+  for(let i=0;i<points.length;i++) {
+    const a=points[i],b=points[(i+1)%points.length],prev=points[(i+points.length-1)%points.length];area+=a[0]*b[1]-b[0]*a[1];
+    if(points.some((p,j)=>j!==i&&p[0]===a[0]&&p[1]===a[1])) return 'Remove duplicate vertices.';
+    if(Math.abs(cross(prev,a,b))<1e-10&&(prev[0]-a[0])*(b[0]-a[0])+(prev[1]-a[1])*(b[1]-a[1])>0)return 'Polygon edges must not overlap.';
+    for(let j=i+2;j<points.length;j++)if(!(i===0&&j===points.length-1)&&hits(a,b,points[j],points[(j+1)%points.length])) return 'Polygon must not self-intersect.';
+  }
+  return Math.abs(area)<1e-8?'Select a region with positive area.':'';
+}
+function syncLocalRebuild() {
+  const s=LOCAL_REBUILD;
+  lrEl('banner').hidden=!s.active;
+  document.getElementById('tab-localpanel').hidden=!s.active;
+  const locked=s.busy||!!s.preparation;
+  lrEl('prepare').disabled=!s.active||!s.meta||!s.closed||!!localShapeError(s.points)||locked;
+  lrEl('start').disabled=!s.preparation||s.busy||!lrEl('ready').checked;
+  for(const id of ['mode','undo','clear','finish'])lrEl(id).disabled=locked;
+  lrEl('finish').disabled=locked||s.closed||s.points.length<3;
+  lrEl('exit').disabled=s.busy;
+  lrEl('bounds').textContent=s.points.length?`${s.points.length} vertices · ${s.closed?'closed':'drawing'} · map coordinates (m)`:'No region selected';
+  if(s.active)for(const id of ['btn-pose','btn-reloc','btn-mapping','btn-localization','tool-save','btn-reset']) {
+    const e=document.getElementById(id);if(e)e.disabled=true;
+  }
+}
+function fitLocalRebuild() {
+  const m=LOCAL_REBUILD.meta;if(!m)return;
+  center=[m.origin[0]+m.width*m.resolution/2,m.origin[1]+m.height*m.resolution/2];
+  pxPerM=Math.min((cv.width-440)/(m.width*m.resolution),(cv.height-180)/(m.height*m.resolution))*.9;
+  if(pxPerM<=0)pxPerM=10;center[0]+=200/pxPerM;userMoved=true;draw();
+}
+async function openLocalRebuild(mapId) {
+  const s=LOCAL_REBUILD;if(s.busy)return;
+  if(MI?.checkpoint_restore?.preview){setStatus('Finish or abandon checkpoint recovery before selecting a local rebuild.');return;}
+  if(!s.active)s.view={center:[...center],pxPerM,userMoved};
+  s.active=true;s.generation=MI?.generation;s.meta=null;s.image=null;s.source=mapId;s.points=[];s.closed=false;s.preparation='';s.anchor=null;
+  const request=++s.serial;s.mode='polygon';lrEl('mode').value='polygon';lrEl('ready').checked=false;
+lrEl('source').textContent='Source map: '+mapId;
+  setPoseArmed(false);drag=null;document.getElementById('tab-localpanel').hidden=false;togglePanel('localpanel');
+  document.getElementById('maphint').textContent='Local rebuild preview · click vertices · right-drag = pan · wheel = zoom · Esc = back to live map';localMessage('Loading saved source map. Live pose and scan overlays are hidden.');syncLocalRebuild();draw();
+  try {
+    const response=await fetch('/api/editor/meta?'+new URLSearchParams({map_id:mapId}));const meta=await response.json();
+    if(!response.ok||!meta.width)throw Error(meta.detail||'Cannot load map');
+    if(meta.version!=='original')throw Error('This map has grid edits. Choose an unedited native map.');
+    if(Math.abs(meta.origin[2])>1e-8)throw Error('Only axis-aligned maps are supported.');
+    const image=new Image();image.src='/api/maps/'+encodeURIComponent(mapId)+'/preview.png';await image.decode();
+    if(!s.active||request!==s.serial)return;
+    s.meta=meta;s.image=image;fitLocalRebuild();localMessage('Click vertices, then Close polygon. Use Pan or right-drag to move the view; scroll to zoom.');
+  } catch(error){if(request===s.serial)localMessage(error.message);}
+  finally {if(request===s.serial)syncLocalRebuild();}
+}
+function exitLocalRebuild() {
+  const s=LOCAL_REBUILD;if(s.busy)return;
+  s.active=false;s.serial++;s.anchor=null;s.meta=null;s.image=null;s.points=[];s.closed=false;s.preparation='';lrEl('ready').checked=false;
+  if(s.view){center=s.view.center;pxPerM=s.view.pxPerM;userMoved=s.view.userMoved;s.view=null;}
+  lrEl('banner').hidden=true;document.getElementById('tab-localpanel').hidden=true;cv.style.cursor='grab';
+  document.getElementById('maphint').textContent='drag = pan · wheel = zoom · double-click = fit · green = live lidar returns';
+  renderCheckpointRestore(MI?.checkpoint_restore);const reset=document.getElementById('btn-reset');if(reset)reset.disabled=false;
+  if(paneOpen('localpanel'))closeDock();draw();
+}
+function localModeChanged() {
+  const s=LOCAL_REBUILD;if(s.busy||s.preparation)return;
+  const mode=lrEl('mode').value;s.mode=mode;s.anchor=null;
+  if(mode!=='pan'){s.points=[];s.closed=false;}
+  syncLocalRebuild();draw();
+}
+function clearLocalRegion() {if(LOCAL_REBUILD.busy||LOCAL_REBUILD.preparation)return;LOCAL_REBUILD.points=[];LOCAL_REBUILD.closed=false;LOCAL_REBUILD.anchor=null;lrEl('ready').checked=false;syncLocalRebuild();draw();}
+function undoLocalVertex() {if(LOCAL_REBUILD.busy||LOCAL_REBUILD.preparation)return;LOCAL_REBUILD.closed=false;LOCAL_REBUILD.points.pop();syncLocalRebuild();draw();}
+function finishLocalPolygon() {
+  const s=LOCAL_REBUILD;if(s.busy||s.preparation)return;
+  const error=localShapeError(s.points);if(error){localMessage(error);return;}
+  s.closed=true;localMessage('Region selected. Prepare a temporary rebuild; the original map is preserved.');syncLocalRebuild();draw();
+}
+function localCanvasDown(e) {
+  const s=LOCAL_REBUILD;if(!s.active)return false;
+  if(e.button===2||s.mode==='pan')return false;
+  if(!s.meta||s.busy||s.preparation||s.closed)return true;
+  const p=p2w(...pt(e)),m=s.meta;
+  if(p[0]<m.origin[0]||p[1]<m.origin[1]||p[0]>m.origin[0]+m.width*m.resolution||p[1]>m.origin[1]+m.height*m.resolution)return true;
+  if(s.mode==='rectangle'){s.anchor=p;s.points=[p,p,p,p];}
+  else if(s.points.length<128)s.points.push(p);
+  syncLocalRebuild();draw();return true;
+}
+function localCanvasMove(e) {
+  const s=LOCAL_REBUILD;if(!s.active||!s.anchor)return false;
+  const m=s.meta,p=p2w(...pt(e));p[0]=Math.max(m.origin[0],Math.min(m.origin[0]+m.width*m.resolution,p[0]));p[1]=Math.max(m.origin[1],Math.min(m.origin[1]+m.height*m.resolution,p[1]));
+  const a=s.anchor;s.points=[[a[0],a[1]],[p[0],a[1]],[p[0],p[1]],[a[0],p[1]]];draw();return true;
+}
+function localCanvasUp() {if(!LOCAL_REBUILD.anchor)return false;LOCAL_REBUILD.anchor=null;finishLocalPolygon();return true;}
+function drawLocalRebuild() {
+  const s=LOCAL_REBUILD,m=s.meta;
+  if(s.image&&m){const p=w2p(m.origin[0],m.origin[1]+m.height*m.resolution);cx.imageSmoothingEnabled=false;cx.drawImage(s.image,p[0],p[1],m.width*m.resolution*pxPerM,m.height*m.resolution*pxPerM);}
+  if(!s.points.length)return;
+  cx.save();cx.strokeStyle='#ffb454';cx.fillStyle='rgba(255,180,84,.20)';cx.lineWidth=2;cx.beginPath();
+  s.points.forEach((p,i)=>{const q=w2p(...p);i?cx.lineTo(...q):cx.moveTo(...q);});
+  if(s.closed){cx.closePath();cx.fill();}cx.stroke();
+  s.points.forEach((p,i)=>{const q=w2p(...p);cx.beginPath();cx.arc(...q,4,0,Math.PI*2);cx.fillStyle='#ffb454';cx.fill();cx.font='12px system-ui';cx.fillText(String(i+1),q[0]+7,q[1]-7);});cx.restore();
+}
+async function prepareLocalRebuild() {
+  const s=LOCAL_REBUILD;if(s.busy||s.preparation||!s.closed||localShapeError(s.points))return;
+  if(s.generation != null && s.generation !== MI?.generation){localMessage('Map context changed. Reopen local rebuild.');return;}
+  const serial=s.serial, points=s.points.map(p=>[...p]), source=s.source;
+  if(!(await askConfirm('Prepare local rebuild?','Source: '+source+'. Historical rays intersecting this region will be cleared in a temporary working copy. No map is added to Maps. Save the final map after rescanning.',{yes:'Prepare rebuild'})))return;
+  if(!s.active||s.busy||s.preparation||!s.closed||s.serial!==serial||JSON.stringify(s.points)!==JSON.stringify(points)){localMessage('Selection changed. Review the region and confirm again.');return;}
+  s.busy=true;syncLocalRebuild();localMessage('Preparing and validating a temporary working copy...');
+  try {
+    const result=await mappingPost('/api/mapping/local_update',{base_map_id:source,polygon:points});
+    if(!result?.ok)throw Error(result?.detail||'Rebuild preparation failed');
+    if(result.temporary!==true||!result.preparation_id)throw Error('Restart the mapping service to enable temporary rebuilds.');
+    s.preparation=result.preparation_id;lrEl('ready').checked=false;
+    localMessage('Temporary rebuild ready. No map was saved. Place the robot in retained known free space, confirm, then localize and rescan.');
+  } catch(error){localMessage(error.message);}
+  finally{s.busy=false;syncLocalRebuild();}
+}
+async function startLocalRebuild() {
+  const s=LOCAL_REBUILD;if(!s.active||s.busy||!s.preparation||!lrEl('ready').checked)return;
+  if(s.generation != null && s.generation !== MI?.generation){localMessage('Map context changed. Reopen local rebuild.');return;}
+  s.busy=true;syncLocalRebuild();const preparation=s.preparation;
+  try {
+    const result=await mappingPost('/api/mapping/start',{preparation_id:preparation,position_confirmed:true});
+    if(!result?.ok)throw Error(result?.detail||'Mapping start failed');
+    s.busy=false;exitLocalRebuild();setStatus(result.detail||'Local rebuild localization started.');await poll();
+  } catch(error){localMessage(error.message);}
+  finally{s.busy=false;syncLocalRebuild();}
+}
+
+// End of main-canvas local rebuild controls.
+
+let CHECKPOINT_REQUEST = 0;
+let CHECKPOINT_CONTEXT = "";
 // Bootstrap 5.3 dark theme. The page is served as a fragment with no <html>
 // tag of its own, so the attribute is set here rather than in the markup.
 document.documentElement.setAttribute("data-bs-theme", "dark");
@@ -153,6 +292,7 @@ function reloadMapImg() {
   i.src = "/api/map.png?" + Date.now();
 }
 function fitView() {
+  if (LOCAL_REBUILD.active) { fitLocalRebuild(); return; }
   if (!MI) return;
   userMoved = false;
   fit();
@@ -169,6 +309,7 @@ function fitView() {
 function draw() {
   fit();
   cx.clearRect(0, 0, cv.width, cv.height);
+  if (LOCAL_REBUILD.active) { drawLocalRebuild(); return; }
   if (!MI) {
     cx.fillStyle = "#5a6172";
     cx.font = "13px system-ui";
@@ -328,6 +469,7 @@ let drag = null,
   POSEMODE = false,
   poseDrag = null;
 cv.addEventListener("mousedown", (e) => {
+  if (localCanvasDown(e)) return;
   if (POSEMODE && MI) {
     let w = p2w(...pt(e));
     poseDrag = { x0: w[0], y0: w[1], x1: w[0], y1: w[1] };
@@ -338,6 +480,7 @@ cv.addEventListener("mousedown", (e) => {
   moved = 0;
 });
 window.addEventListener("mouseup", () => {
+  if (localCanvasUp()) return;
   if (poseDrag) {
     finishPose();
     return;
@@ -345,6 +488,7 @@ window.addEventListener("mouseup", () => {
   drag = null;
 });
 window.addEventListener("mousemove", (e) => {
+  if (localCanvasMove(e)) return;
   if (poseDrag) {
     let w = p2w(...pt(e));
     poseDrag.x1 = w[0];
@@ -375,7 +519,8 @@ cv.addEventListener(
   },
   { passive: false },
 );
-cv.addEventListener("dblclick", () => fitView());
+cv.addEventListener("dblclick", () => { if (!LOCAL_REBUILD.active) fitView(); });
+cv.addEventListener("contextmenu", e => { if (LOCAL_REBUILD.active) e.preventDefault(); });
 // Pose estimate is armed explicitly and set by dragging: press where the robot
 // is, drag the way it faces, release. A heading matters as much as a position —
 // seeding the right spot facing backwards makes relocalization fail the same
@@ -395,12 +540,14 @@ function setPoseArmed(on) {
   draw();
 }
 function togglePose() {
+  if (LOCAL_REBUILD.active) return;
   setPoseArmed(!POSEMODE);
   setStatus(
     POSEMODE ? "press where the robot is, then drag the way it faces" : "pose estimate cancelled",
   );
 }
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && LOCAL_REBUILD.active) { exitLocalRebuild(); return; }
   if (e.key == "Escape" && POSEMODE) {
     setPoseArmed(false);
     setStatus("pose estimate cancelled");
@@ -503,6 +650,8 @@ async function poll() {
     if (request < POLL_APPLIED) return;
     POLL_APPLIED = request;
     MI = s;
+    if (LOCAL_REBUILD.active && LOCAL_REBUILD.generation == null) LOCAL_REBUILD.generation = s.generation;
+    if (LOCAL_REBUILD.active && LOCAL_REBUILD.generation != null && LOCAL_REBUILD.generation !== s.generation && !LOCAL_REBUILD.busy) { exitLocalRebuild(); setStatus("Map context changed; local selection closed."); }
     const restoreView = s.checkpoint_restore;
     const viewKey = [s.engine, s.generation, s.map_id,
       restoreView?.preview ? "checkpoint:" + restoreView.session_id + ":" + restoreView.checkpoint_id : "live"].join("|");
@@ -525,6 +674,7 @@ async function poll() {
     renderCheckpointState(s.mapping_session);
     applyTrust();
     renderCheckpointRestore(s.checkpoint_restore);
+    if (LOCAL_REBUILD.active) syncLocalRebuild();
     setPose(
       s.has_map
         ? "map " +
@@ -717,7 +867,7 @@ async function loadLib() {
       d.querySelector(".acts").appendChild(resume);
       const local = document.createElement("button");
       local.className = "btn sm";
-      local.href = "/local-update?map_id=" + encodeURIComponent(x.map_id);
+      local.onclick = () => openLocalRebuild(x.map_id);
       local.textContent = "Local rebuild";
       d.querySelector(".acts").appendChild(local);
     }
@@ -1189,3 +1339,7 @@ function explainModeRisk() {
     { info: true, yes: "Got it" },
   );
 }
+
+// Legacy deep links now open the same main-canvas workflow without loading a map into ROS.
+const localDeepLink = new URLSearchParams(location.search).get("local_rebuild");
+if (localDeepLink) openLocalRebuild(localDeepLink);

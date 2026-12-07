@@ -180,6 +180,7 @@ _SLAM_OPERATION = threading.RLock()
 _SLAM_SESSION = None
 _SLAM_SUBSCRIPTION = None
 _SLAM_REENTRY = None
+_LOCAL_REBUILD_PREPARATIONS = {}
 
 
 def _slam_command(function):
@@ -317,6 +318,75 @@ def list_checkpoints_impl(scope="current"):
             "detail": "No checkpoints in this scope. Use All history to browse other sessions." if not items else ""}
 
 
+def _local_update_provenance(directory):
+    """Carry local-update history through private working copies and checkpoints."""
+    directory = Path(directory)
+    for name in ("local-update.json", "local-update-history.json", "manifest.json"):
+        path = directory/name
+        if not path.is_file():
+            continue
+        value = json.loads(path.read_text())
+        if name == "local-update.json":
+            return value
+        if name == "local-update-history.json":
+            return value.get("preparation")
+        return value.get("metadata", {}).get("local_update")
+    return None
+
+
+def _prune_local_rebuild_preparations(keep):
+    active = _SLAM_REENTRY.get("source") if _SLAM_REENTRY else None
+    for token, record in list(_LOCAL_REBUILD_PREPARATIONS.items()):
+        if token != keep and record["source"] != active:
+            shutil.rmtree(record["workspace"], ignore_errors=True)
+            del _LOCAL_REBUILD_PREPARATIONS[token]
+
+
+@_slam_command
+def prepare_local_rebuild_impl(base_map_id, bounds=None, *, polygon=None):
+    """Prepare a private runtime copy, never add an intermediate map to Maps."""
+    if active_algo() != "slam_toolbox":
+        return {"ok": False, "detail": "local rebuilding requires slam_toolbox"}
+    import tempfile
+    import uuid
+    from .slam_regions import prepare
+    workspace = ""
+    try:
+        os.makedirs(RUNTIME_DB_DIR, exist_ok=True)
+        workspace = tempfile.mkdtemp(prefix="local-rebuild-", dir=RUNTIME_DB_DIR)
+        out = prepare(MAPS_DIR, base_map_id, "working", bounds, polygon=polygon,
+                      _destination_root=workspace)
+        token = uuid.uuid4().hex
+        _LOCAL_REBUILD_PREPARATIONS[token] = {
+            "workspace": workspace, "source": out["artifact_path"],
+            "generation": lifecycle.current()["generation"], "started": False}
+        _prune_local_rebuild_preparations(token)
+        return {"ok": True, "preparation_id": token, "temporary": True,
+                "base_map_id": base_map_id, "local_update": out["local_update"],
+                "detail": "Temporary rebuild prepared. Confirm robot placement, localize, rescan, then Save the final map."}
+    except Exception as exc:
+        if workspace:
+            shutil.rmtree(workspace, ignore_errors=True)
+        return {"ok": False, "detail": str(exc)}
+
+
+@_slam_command
+def start_local_rebuild_impl(preparation_id, position_confirmed=False):
+    if active_algo() != "slam_toolbox":
+        return {"ok": False, "detail": "local rebuilding requires slam_toolbox"}
+    if not isinstance(preparation_id, str):
+        return {"ok": False, "detail": "invalid rebuild preparation"}
+    record = _LOCAL_REBUILD_PREPARATIONS.get(preparation_id)
+    if record is None or record["started"]:
+        return {"ok": False, "detail": "Rebuild preparation expired or already started. Prepare the region again."}
+    if position_confirmed is not True or record["generation"] != lifecycle.current()["generation"]:
+        return {"ok": False, "detail": "Confirm robot placement in retained known free space. Reopen the selection if the map changed."}
+    out = start_mapping_impl("", _source=record["source"])
+    if out.get("ok"):
+        record["started"] = True
+    elif _SLAM_REENTRY and _SLAM_REENTRY.get("source") == record["source"]:
+        record["generation"] = lifecycle.current()["generation"]
+    return out
 
 
 def localization_map_directory():
@@ -536,21 +606,37 @@ def _save_slam_map(map_id, map_dir, note):
                 import yaml
                 with open(os.path.join(source,"occupancy.yaml")) as stream:
                     resolution = yaml.safe_load(stream)["resolution"]
+            session = _slam_session()
+            base_id = session.status().get("base_map_id")
+            preparation = session._metadata.get("local_update") if lifecycle.current().get("mode") == "mapping" else None
+            if not preparation:
+                source = (_SLAM_REENTRY.get("source") if _SLAM_REENTRY else None)
+                if not source and isinstance(base_id, str) and base_id:
+                    source = str(Path(MAPS_DIR)/_sanitize_map_id(base_id))
+                preparation = _local_update_provenance(source) if source else None
+            reference_metadata = session._metadata if lifecycle.current().get("mode") == "mapping" else {}
             graph = inspect_graph(staging, resolution)
-            graph.update(validate_reference(staging,_slam_session()._metadata if lifecycle.current().get("mode")=="mapping" else {}))
+            graph.update(validate_reference(staging, reference_metadata))
+            finalization = None
+            if preparation and preparation.get("pending_cleanup") is True:
+                from .slam_regions import finalize
+                finalization = finalize(staging, preparation, resolution)
+                graph = finalization["after"]
+                removed = set(map(str, finalization["retired_node_ids"]))
+                clean_metadata = {**reference_metadata, "reference_nodes": {
+                    i: pose for i, pose in reference_metadata.get("reference_nodes", {}).items() if str(i) not in removed}}
+                graph.update(validate_reference(staging, clean_metadata))
+                # Only the published copy is finalized. Live/checkpoint graphs
+                # keep pending topology and are independently cleaned each Save.
+                preparation = {**preparation, "pending_cleanup": False,
+                               "finalization": finalization}
             _write_meta_fields(staging, {"map_id": map_id, "engine": "slam_toolbox", "note": note,
-                                        "session_id": _slam_session().status()["session_id"], "nodes": graph["nodes"]})
-            base_id = _slam_session().status().get("base_map_id")
-            if isinstance(base_id, str) and base_id:
-                source_dir = Path(MAPS_DIR)/_sanitize_map_id(base_id)
-                preparation = source_dir/"local-update.json"
-                history = source_dir/"local-update-history.json"
-                if preparation.is_file():
-                    (Path(staging)/"local-update-history.json").write_text(json.dumps({
-                        "preparation": json.loads(preparation.read_text()),
-                        "saved_from": base_id, "saved_at": time.time()}, indent=2))
-                elif history.is_file():
-                    shutil.copy2(history, Path(staging)/history.name)
+                                        "session_id": session.status()["session_id"], "nodes": graph["nodes"]})
+            if preparation:
+                (Path(staging)/"local-update-history.json").write_text(json.dumps({
+                    "preparation": preparation,
+                    "saved_from": preparation.get("source_map_id", base_id or ""),
+                    "saved_at": time.time()}, indent=2))
             if lifecycle.current().get("mode") == "mapping":
                 _slam_session().check_health()
             _atomic_publish_map_dir(staging, map_dir)
@@ -1094,7 +1180,8 @@ class _LocalizationBackend:
                     parent=self.restored_from, metadata={"generation": lifecycle.current()["generation"],
                     "baseline_nodes": self.graph_info["nodes"] if self.graph_info else 0,
                     "reference_nodes": self.graph_info.get("reference_nodes", {}) if self.graph_info else {},
-                    "guard_anchor": self.guard_anchor})
+                    "guard_anchor": self.guard_anchor,
+                    "local_update": _local_update_provenance(self.map_dir)})
                 # Every continued session starts with a verifiable checkpoint,
                 # even when the robot remains within the old known area.
                 _slam_session().request("session_start")
