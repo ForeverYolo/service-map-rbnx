@@ -6,6 +6,7 @@ than automatically deciding which hypothesis is right or accepting a bad map.
 """
 import math
 import os
+from collections import deque
 from .slam_motion import advance
 
 
@@ -32,22 +33,41 @@ class PoseJumpGuard:
 
 
 class OdomJumpGuard:
-    def __init__(self,max_speed=2.,max_yaw_rate=3.):
-        if not all(math.isfinite(v) and v>0 for v in (max_speed,max_yaw_rate)):
-            raise ValueError("odometry speed limits must be finite and positive")
+    def __init__(self,max_speed=2.,max_yaw_rate=3.,min_interval_s=.05):
+        if not all(math.isfinite(v) and v>0 for v in (max_speed,max_yaw_rate,min_interval_s)):
+            raise ValueError("odometry speed limits and interval must be finite and positive")
         self.max_speed,self.max_yaw_rate=max_speed,max_yaw_rate
+        self.min_interval_s=min_interval_s
         self.previous=None
+        self.history=deque()
 
     def update(self,stamp,pose):
         if not all(math.isfinite(v) for v in (stamp,*pose)):
             return "nonfinite odometry during mapping"
         previous=self.previous
+        if previous is not None and stamp==previous[0]:return None
+        if previous is not None and stamp<previous[0]:
+            return "odometry time moved backwards during mapping"
         self.previous=(stamp,pose)
-        if previous is None or stamp==previous[0]:return None
+        if previous is None:
+            self.history.append(self.previous)
+            return None
         dt=stamp-previous[0]
-        if dt<0:return "odometry time moved backwards during mapping"
-        speed=math.hypot(pose[0]-previous[1][0],pose[1]-previous[1][1])/dt
-        yaw=abs(math.atan2(math.sin(pose[2]-previous[1][2]),math.cos(pose[2]-previous[1][2])))/dt
+        # Observation timestamps can bunch up. Bound single-step jumps without
+        # dividing millimetre-scale motion by a sub-millisecond interval.
+        interval=max(dt,self.min_interval_s)
+        speed=math.hypot(pose[0]-previous[1][0],pose[1]-previous[1][1])/interval
+        yaw=abs(math.atan2(math.sin(pose[2]-previous[1][2]),math.cos(pose[2]-previous[1][2])))/interval
+        while len(self.history)>1 and stamp-self.history[1][0]>=self.min_interval_s:
+            self.history.popleft()
+        anchor_stamp,anchor_pose=self.history[0]
+        if stamp-anchor_stamp>=self.min_interval_s:
+            interval=stamp-anchor_stamp
+            window_speed=math.hypot(pose[0]-anchor_pose[0],pose[1]-anchor_pose[1])/interval
+            yaw_delta=math.atan2(math.sin(pose[2]-anchor_pose[2]),math.cos(pose[2]-anchor_pose[2]))
+            speed=max(speed,window_speed)
+            yaw=max(yaw,abs(yaw_delta)/interval)
+        self.history.append(self.previous)
         if speed>self.max_speed or yaw>self.max_yaw_rate:
             return f"odometry reset or implausible motion ({speed:.2f} m/s, {yaw:.2f} rad/s)"
         return None
