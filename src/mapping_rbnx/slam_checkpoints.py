@@ -140,7 +140,11 @@ class CheckpointStore:
                     continue
                 try:
                     m = json.loads(p.read_text())
-                    items.append({k: m[k] for k in ("session_id", "checkpoint_id", "created_at", "reason", "graph", "capture_ms", "total_ms", "parent_id")})
+                    item = {k: m[k] for k in ("session_id", "checkpoint_id", "created_at", "reason", "graph", "capture_ms", "total_ms", "parent_id")}
+                    metadata = m.get("metadata", {})
+                    item.update(base_map_id=metadata.get("base_map_id", ""),
+                                restored_from=metadata.get("restored_from"))
+                    items.append(item)
                 except (OSError, ValueError, KeyError):
                     continue
         return sorted(items, key=lambda m: m["created_at"], reverse=True)

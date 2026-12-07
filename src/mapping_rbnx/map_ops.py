@@ -254,6 +254,29 @@ def _slam_session():
         return _SLAM_SESSION
 
 
+def checkpoint_restore_status_impl():
+    target = _SLAM_REENTRY
+    if not target or not target.get("parent"):
+        return {"state": "none", "preview": False}
+    waiting = bool(target.get("awaiting_confirmation"))
+    preview = waiting or (target.get("mode") == "mapping" and lifecycle.current().get("mode") != "mapping")
+    parent = target["parent"]
+    return {"state": "waiting_for_position" if waiting else "localizing" if preview else "complete",
+            "preview": preview, "token": target.get("restore_token", "") if waiting else "",
+            "confirmed_at": target.get("confirmed_at", 0.),
+            "session_id": parent["session_id"], "checkpoint_id": parent["checkpoint_id"],
+            "graph": {k: target["graph"][k] for k in ("nodes", "edges", "components")}}
+
+
+def checkpoint_restore_waiting():
+    return bool(_SLAM_REENTRY and _SLAM_REENTRY.get("awaiting_confirmation"))
+
+
+def checkpoint_restore_preview_grid():
+    target = _SLAM_REENTRY
+    return target["baseline"] if target and checkpoint_restore_status_impl()["preview"] else None
+
+
 def mapping_status_impl():
     if active_algo() != "slam_toolbox":
         return {"supported": False}
@@ -266,10 +289,34 @@ def checkpoint_impl():
     return _slam_session().request()
 
 
-def list_checkpoints_impl():
+@_slam_command
+def list_checkpoints_impl(scope="current"):
     if active_algo() != "slam_toolbox":
         return {"ok": False, "detail": "checkpoints require slam_toolbox", "checkpoints": []}
-    return {"ok": True, "checkpoints": _slam_session().store.list()}
+    if scope not in {"current", "parent", "all"}:
+        return {"ok": False, "detail": "invalid checkpoint scope", "checkpoints": []}
+    session = _slam_session()
+    status, live = session.status(), lifecycle.current()
+    restore = checkpoint_restore_status_impl()
+    # A suspended session may belong to a previously loaded map. Never use it
+    # as the current session merely because its base-map name matches.
+    active = (live.get("mode") == "mapping" and
+              status.get("state") in {"mapping", "saving", "suspect"})
+    current = status.get("session_id", "") if active else ""
+    parent = (session._metadata.get("restored_from") or {}) if active else {}
+    if restore.get("preview"):
+        current = restore.get("session_id", "")
+        parent = {}
+    parent_id = parent.get("session_id", "")
+    selected = current if scope == "current" else parent_id
+    items = session.store.list() if scope == "all" else session.store.list(selected) if selected else []
+    context = {"generation": live.get("generation"), "map_id": live.get("map_id", ""),
+               "session_id": current, "parent_session_id": parent_id,
+               "preview": bool(restore.get("preview"))}
+    return {"ok": True, "scope": scope, "context": context, "checkpoints": items,
+            "detail": "No checkpoints in this scope. Use All history to browse other sessions." if not items else ""}
+
+
 
 
 def localization_map_directory():
@@ -300,11 +347,12 @@ def _saved_grid(map_dir):
 
 
 @_slam_command
-def start_mapping_impl(base_map_id="", has_initial_pose=False, x=0., y=0., theta=0., *, _source=None, _parent=None):
+def start_mapping_impl(base_map_id="", has_initial_pose=False, x=0., y=0., theta=0., *, _source=None, _parent=None, _defer_localization=False):
     """Fresh and resumed mapping share the same executable and session owner."""
     global _SLAM_REENTRY
     if active_algo() != "slam_toolbox":
         return {"ok": False, "detail": "unified mapping requires slam_toolbox"}
+    prepared_restore = previous_target = None
     try:
         session = _slam_session()
         from .slam_checkpoints import graph_tool, inspect_graph
@@ -333,15 +381,37 @@ def start_mapping_impl(base_map_id="", has_initial_pose=False, x=0., y=0., theta
             baseline = _saved_grid(source)
         else:
             graph, baseline = None, None
-        _LOCALIZATION.cancel()
-        session.suspend()
         node, ops = _get_node(), _engine()
         if node is None or ops is None:
             return {"ok": False, "detail": "ROS engine unavailable"}
+        if source and _defer_localization:
+            import uuid
+            # Block automatic entry points BEFORE cancelling/stopping the old
+            # engine; otherwise the trust supervisor can race this transition.
+            previous_target = _SLAM_REENTRY
+            prepared_restore = {"source": source, "mode": "mapping", "graph": graph,
+                "baseline": baseline, "parent": _parent, "awaiting_confirmation": True,
+                "restore_token": uuid.uuid4().hex, "restore_generation": None}
+            _SLAM_REENTRY = prepared_restore
+        _LOCALIZATION.cancel()
+        session.suspend()
         if source:
-            _SLAM_REENTRY = {"source": source, "mode": "mapping", "graph": graph,
-                             "baseline": baseline, "parent": _parent}
+            if _defer_localization:
+                # Stop old SLAM, but do not search or publish a guessed pose.
+                with _SLAM_OPERATION:
+                    ok, detail = ops.stop_engine()
+                    if not ok:
+                        _SLAM_REENTRY = previous_target
+                        return {"ok": False, "detail": detail}
+                    localizers.stop()
+            else:
+                _SLAM_REENTRY = {"source": source, "mode": "mapping", "graph": graph,
+                                 "baseline": baseline, "parent": _parent}
             lifecycle.set_state(base_map_id, "localization", bump=True)
+            if _defer_localization:
+                _SLAM_REENTRY["restore_generation"] = lifecycle.current()["generation"]
+                return {"ok": True, "detail": "Checkpoint restored; waiting for robot placement confirmation. Localization and mapping have not started.",
+                        "checkpoint_restore": checkpoint_restore_status_impl(), "relocalizing": False}
             backend = _LocalizationBackend(node, ops, source, base_map_id, target_mode="mapping",
                 graph_info=graph, baseline_grid=baseline, restored_from=_parent)
             seed = (float(x),float(y),float(theta)) if has_initial_pose else None
@@ -357,6 +427,8 @@ def start_mapping_impl(base_map_id="", has_initial_pose=False, x=0., y=0., theta
             session.begin(metadata={"generation": lifecycle.current()["generation"]})
         return {"ok": True, "detail": "new mapping session started; area checkpoints enabled"}
     except Exception as exc:
+        if prepared_restore is not None and _SLAM_REENTRY is prepared_restore:
+            _SLAM_REENTRY = previous_target
         log.exception("start mapping failed")
         return {"ok": False, "detail": str(exc)}
 
@@ -365,6 +437,7 @@ def start_mapping_impl(base_map_id="", has_initial_pose=False, x=0., y=0., theta
 def restore_checkpoint_impl(session_id, checkpoint_id):
     if active_algo() != "slam_toolbox":
         return {"ok": False, "detail": "checkpoints require slam_toolbox"}
+    source = None
     try:
         directory, manifest = _slam_session().store.validate(session_id, checkpoint_id)
         ops = _engine()
@@ -377,7 +450,32 @@ def restore_checkpoint_impl(session_id, checkpoint_id):
         source = tempfile.mkdtemp(prefix="slam-restore-", dir=RUNTIME_DB_DIR if os.path.isdir(RUNTIME_DB_DIR) else None)
         shutil.copytree(directory, source, dirs_exist_ok=True)
         _write_meta_fields(source, {"engine": "slam_toolbox"})
-        return start_mapping_impl("", _source=source, _parent={"session_id": session_id, "checkpoint_id": checkpoint_id})
+        out = start_mapping_impl("", _source=source,
+            _parent={"session_id": session_id, "checkpoint_id": checkpoint_id}, _defer_localization=True)
+        if not out.get("ok"):
+            shutil.rmtree(source, ignore_errors=True)
+        return out
+    except Exception as exc:
+        if source and not (_SLAM_REENTRY and _SLAM_REENTRY.get("source") == source):
+            shutil.rmtree(source, ignore_errors=True)
+        return {"ok": False, "detail": str(exc)}
+
+
+@_slam_command
+def confirm_checkpoint_restore_impl(token, position_confirmed=False):
+    if active_algo() != "slam_toolbox" or not checkpoint_restore_waiting():
+        return {"ok": False, "detail": "No checkpoint restore is awaiting confirmation. Refresh the page."}
+    target = _SLAM_REENTRY
+    if (position_confirmed is not True or not token or token != target.get("restore_token")
+            or lifecycle.current().get("generation") != target.get("restore_generation")):
+        return {"ok": False, "detail": "Confirm that the robot is in known free space on the checkpoint map. Refresh if the restore state has changed."}
+    try:
+        node, ops = _get_node(), _engine()
+        if node is None or ops is None:
+            return {"ok": False, "detail": "ROS engine unavailable; still waiting for confirmation."}
+        ok, detail = _begin_relocalization(node, ops, target["source"],
+            lifecycle.current().get("map_id", ""), None, _restore_token=token)
+        return {"ok": ok, "detail": detail, "relocalizing": ok}
     except Exception as exc:
         return {"ok": False, "detail": str(exc)}
 
@@ -416,6 +514,8 @@ def _localize_current_slam_graph():
 
 def _save_slam_map(map_id, map_dir, note):
     """Publish the same mutex-consistent graph used by automatic checkpoints."""
+    if checkpoint_restore_status_impl()["preview"]:
+        return {"ok": False, "detail": "Checkpoint localization is incomplete. The preview cannot be saved as a live mapping result."}
     from .slam_checkpoints import inspect_graph,validate_reference
     staging = ""
     try:
@@ -466,6 +566,7 @@ def _save_slam_map(map_id, map_dir, note):
 
 
 # ── pose_estimate ─────────────────────────────────────────────────────────────
+@_slam_command
 def pose_estimate_impl(x: float, y: float, theta: float,
                        cov_xy: float = 0.0, cov_theta: float = 0.0,
                        run_id: int | None = None) -> dict:
@@ -477,6 +578,8 @@ def pose_estimate_impl(x: float, y: float, theta: float,
         return {"ok": False, "detail": "pose coordinates must be numbers"}
     if not all(math.isfinite(value) for value in seed):
         return {"ok": False, "detail": "pose coordinates must be finite"}
+    if active_algo() == "slam_toolbox" and checkpoint_restore_waiting():
+        return {"ok": False, "detail": "Checkpoint restore is waiting for robot placement. Use the confirmation button first."}
     node = _get_node()
     if node is None:
         return {"ok": False, "detail": "rclpy node unavailable (ROS not running?)"}
@@ -1067,13 +1170,16 @@ class _LocalizationBackend:
             private_grid.cleanup()
 
 
-def _begin_relocalization(node, ops, map_dir: str, map_id: str, seed) -> tuple[bool, str]:
+def _begin_relocalization(node, ops, map_dir: str, map_id: str, seed, *, _restore_token=None) -> tuple[bool, str]:
     if active_algo() != "slam_toolbox":
         return False, "initial localization is only supported by slam_toolbox"
     if ops is None:
         return False, "no engine to hand a recovered pose to"
     live = lifecycle.current()
     target = _SLAM_REENTRY
+    if target and target.get("awaiting_confirmation"):
+        if not _restore_token or _restore_token != target.get("restore_token"):
+            return False, "Checkpoint restore is waiting for robot placement confirmation. Localization is not yet allowed."
     if target:
         _slam_session().suspend()
     backend = (_LocalizationBackend(node, ops, target["source"], map_id, target_mode=target["mode"],
@@ -1081,6 +1187,9 @@ def _begin_relocalization(node, ops, map_dir: str, map_id: str, seed) -> tuple[b
                if target else _LocalizationBackend(node, ops, map_dir, map_id))
     run_id = _LOCALIZATION.start(backend,
                                 map_id, int(live.get("generation") or 0), seed)
+    if target and target.get("awaiting_confirmation"):
+        target["confirmed_at"] = time.time()
+        target["awaiting_confirmation"] = False
     return True, f"initial localization run {run_id} started; searching the saved map"
 
 
@@ -1468,6 +1577,9 @@ def get_pose_impl(timeout_s: float = 2.0) -> dict:
     (PoseWithCovarianceStamped on POSE_TOPIC). Returns
     {ok, x, y, theta (yaw rad), frame_id, detail}. ok=False with a hint if no
     pose arrives within timeout_s (mapping not localized / not publishing)."""
+    if active_algo() == "slam_toolbox" and checkpoint_restore_status_impl()["preview"]:
+        return {"ok": False, "x": 0.0, "y": 0.0, "theta": 0.0, "frame_id": "",
+                "detail": "Checkpoint preview only; live localization is not verified."}
     node = _get_node()
     if node is None:
         return {"ok": False, "x": 0.0, "y": 0.0, "theta": 0.0, "frame_id": "",
@@ -1519,6 +1631,7 @@ def _set_mode(node, mode: str) -> tuple[bool, str]:
     return (ok, srv if ok else f"{res} after {mode_timeout_s:.0f}s")
 
 
+@_slam_command
 def relocalize_impl() -> dict:
     """Find the robot again on the map it is already localized on.
 
@@ -1530,6 +1643,8 @@ def relocalize_impl() -> dict:
     """
     if active_algo() != "slam_toolbox":
         return {"ok": False, "detail": "initial localization is only supported by slam_toolbox"}
+    if checkpoint_restore_waiting():
+        return {"ok": False, "detail": "Checkpoint restore is waiting for robot placement confirmation. Automatic and manual localization are blocked."}
     live = lifecycle.current()
     map_id = live.get("map_id") or ""
     if (live.get("mode") or "") != "localization" or (not map_id and not _SLAM_REENTRY):
@@ -1560,6 +1675,8 @@ def switch_mode_impl(mode: str) -> dict:
     mode the loaded map does not change and something still reports where the
     robot is.
     """
+    if active_algo() == "slam_toolbox" and checkpoint_restore_waiting():
+        return {"ok": False, "detail": "Checkpoint restore is waiting for robot placement confirmation. Switching modes cannot bypass this step."}
     mode = (mode or "").strip().lower()
     if mode not in ("localization", "mapping"):
         return {"ok": False, "detail": f"mode={mode!r} invalid (localization|mapping)"}

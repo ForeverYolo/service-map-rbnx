@@ -573,6 +573,8 @@ def _localization_trust() -> dict:
     # The lifecycle is what knows which map is loaded; get_mode_impl reports the
     # engine's mode and carries no map id, so reading the id from there returned
     # nothing and the check silently never ran.
+    if map_ops.active_algo() == "slam_toolbox" and map_ops.checkpoint_restore_waiting():
+        return {}  # Intentional operator wait, not a localization failure.
     live = lifecycle.current()
     if (live.get("mode") or "") != "localization":
         return {}
@@ -651,6 +653,9 @@ def _enforce_trust(good: bool, map_id: str, fit: float) -> None:
     """
     if map_ops.active_algo() != "slam_toolbox":
         return
+    if map_ops.checkpoint_restore_waiting():
+        _trust["bad_since"] = 0.0
+        return
     session = map_ops._LOCALIZATION.snapshot()
     if session["map_id"] == map_id and session["state"] == "running":
         # Initial localization already withdrew the engine. Never restart its
@@ -686,6 +691,9 @@ def _localization_state() -> dict:
     once it is tight enough to act on. The spread is reported too, so the page
     can show it shrinking rather than just flipping between two words.
     """
+    if map_ops.active_algo() == "slam_toolbox" and map_ops.checkpoint_restore_waiting():
+        return {"state": "waiting", "phase": "waiting_for_position", "candidates": [],
+                "detail": "Checkpoint map preview is ready. Move the robot into known free space and confirm before localization starts."}
     if map_ops.active_algo() != "slam_toolbox" or not localizers.enabled():
         return {"state": "off"}
     # Configured is not running: in mapping mode the SLAM engine owns the pose
@@ -835,7 +843,7 @@ class _Handler(BaseHTTPRequestHandler):
             if p.startswith("/static/"):
                 return self._send(*_static(p[len("/static/"):]))
             if p == "/api/checkpoints":
-                return self._json(map_ops.list_checkpoints_impl())
+                return self._json(map_ops.list_checkpoints_impl(parse_qs(urlparse(self.path).query).get("scope", ["current"])[0]))
             if p == "/api/mapping/status":
                 return self._json(map_ops.mapping_status_impl())
             if p == "/api/checkpoints/preview.png":
@@ -846,7 +854,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(200, "image/png", (directory/"occupancy.png").read_bytes())
             if p == "/api/map.png":
                 _ensure_subscriptions()
-                g = _latest["grid"]
+                g = map_ops.checkpoint_restore_preview_grid() if map_ops.active_algo() == "slam_toolbox" else None
+                if g is None:
+                    g = _latest["grid"]
                 if g is None:
                     return self._send(503, "text/plain", b"no map yet")
                 # Pure occupancy only — the live pose marker is drawn by the
@@ -854,7 +864,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(200, "image/png", _grid_to_png(g))
             if p == "/api/state":
                 _ensure_subscriptions()
-                g = _latest["grid"]
+                restore = map_ops.checkpoint_restore_status_impl() if map_ops.active_algo() == "slam_toolbox" else {"state": "none", "preview": False}
+                g = map_ops.checkpoint_restore_preview_grid() if restore["preview"] else _latest["grid"]
                 # Read the mode from map_ops rather than remembering one
                 # here: a mode set by config, MCP or gRPC must show up in this
                 # page too, and a load or reset changes it without the page
@@ -870,18 +881,20 @@ class _Handler(BaseHTTPRequestHandler):
                       "localization": _localization_state(),
                       "trust": _localization_trust(),
                       "map_id": live.get("map_id", ""),
-                      "generation": live.get("generation", 0)}
+                      "generation": live.get("generation", 0), "checkpoint_restore": restore}
                 if map_ops.active_algo() == "slam_toolbox":
                     st["mapping_session"] = map_ops.mapping_status_impl()
                 relay = getattr(_webui_node, "_grid_relay", None)
-                if relay is not None:
+                if relay is not None and not restore["preview"]:
                     st["navigation_grid"] = dict(relay.status)
                 if g is not None:
                     st.update(width=g.info.width, height=g.info.height,
                               resolution=round(g.info.resolution, 4),
                               origin_x=g.info.origin.position.x,
                               origin_y=g.info.origin.position.y)
-                cur = _live_pose_xytheta()
+                old_restore_pose = (restore["state"] == "complete" and
+                                    _latest.get("pose_at", 0.) <= restore.get("confirmed_at", 0.))
+                cur = None if restore["preview"] or old_restore_pose else _live_pose_xytheta()
                 if cur is not None:
                     st["pose"] = {"x": cur[0], "y": cur[1], "theta": cur[2]}
                     if _seed["x"] is not None:
@@ -892,6 +905,9 @@ class _Handler(BaseHTTPRequestHandler):
             if p == "/api/pose_candidates":
                 return self._json(map_ops.get_pose_candidates_impl())
             if p == "/api/range":
+                if map_ops.active_algo() == "slam_toolbox" and map_ops.checkpoint_restore_status_impl()["preview"]:
+                    return self._json({"bound": {}, "scan": {"pts": [], "frame": "", "stale": True,
+                        "why": "Checkpoint preview only; live pose is not verified. Confirm robot placement to start localization."}})
                 # One request for every bound overlay: the page draws them
                 # together and a second round trip would let them drift apart
                 # on screen. A sensor the deployment has not bound is absent
@@ -946,7 +962,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(out)
                 except (OSError, ValueError, RuntimeError) as exc:
                     return self._json({"ok": False, "detail": str(exc)}, 400)
-            if p in {"/api/mapping/start", "/api/checkpoints/create", "/api/checkpoints/restore"}:
+            if p in {"/api/mapping/start", "/api/checkpoints/create", "/api/checkpoints/restore", "/api/checkpoints/restore/confirm"}:
                 if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
                     return self._json({"ok": False, "detail": "expected application/json"}, 400)
                 if p == "/api/mapping/start":
@@ -954,6 +970,8 @@ class _Handler(BaseHTTPRequestHandler):
                         float(body.get("x", 0.)), float(body.get("y", 0.)), float(body.get("theta", 0.)))
                 elif p == "/api/checkpoints/create":
                     out = map_ops.checkpoint_impl()
+                elif p == "/api/checkpoints/restore/confirm":
+                    out = map_ops.confirm_checkpoint_restore_impl(body.get("token"), body.get("position_confirmed", False))
                 else:
                     out = map_ops.restore_checkpoint_impl(body.get("session_id"), body.get("checkpoint_id"))
                 _log_add("mapping", out.get("detail", ""))

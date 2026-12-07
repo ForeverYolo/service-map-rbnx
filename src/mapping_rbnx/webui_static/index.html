@@ -3,7 +3,7 @@
 <title>Robonix · mapping</title>
 
 <link rel="stylesheet" href="/static/vendor/bootstrap.min.css" />
-<link rel="stylesheet" href="/static/style.css?v=20261011-ux2" />
+<link rel="stylesheet" href="/static/style.css?v=20261201-scan-time-monitor" />
 
 <svg class="d-none" aria-hidden="true">
   <symbol id="i-save" viewBox="0 0 24 24">
@@ -84,6 +84,16 @@
     <div class="loc-progress-heading"><span id="loc-progress-spinner" class="loc-spinner" hidden></span><b id="loc-progress-title"></b><span id="loc-progress-time"></span></div>
     <div id="loc-progress-detail"></div>
     <button class="btn sm" id="loc-progress-action" onclick="togglePanel('candidatepanel')" hidden>View candidates</button>
+  </div>
+
+  <div id="checkpoint-restore" role="status" aria-live="polite" hidden>
+    <strong>Checkpoint restored; waiting for robot placement</strong>
+    <div id="checkpoint-restore-detail"></div>
+    <div>This is a checkpoint map preview. Localization has not started. Move the robot into known free space on this map, keep it still, then confirm.</div>
+    <label><input id="restore-position-ready" type="checkbox" onchange="updateRestoreConfirmation()"> I confirm that the robot is in known free space on this map and can observe its surroundings</label>
+    <button id="restore-confirm" class="btn primary" onclick="confirmCheckpointRestore()" disabled>Robot ready: localize and resume mapping</button>
+  </div>
+
   </div>
 
   <div class="chips">
@@ -173,6 +183,13 @@
   <div class="pane" id="checkpointpanel">
     <div class="row"><b>Mapping checkpoints</b><button class="btn sm" onclick="doCheckpoint()">Save checkpoint now</button></div>
     <p class="hint" id="checkpoint-policy">Automatic graph checkpoints are saved as the known area grows. The robot can keep moving.</p>
+    <label class="hint" for="checkpoint-scope">Show checkpoints</label>
+    <select id="checkpoint-scope" onchange="loadCheckpoints()">
+      <option value="current">Current session / selected restore</option>
+      <option value="parent">Restore source session</option>
+      <option value="all">All history (other maps included)</option>
+    </select>
+    <p class="hint" id="checkpoint-context"></p>
     <div id="checkpoint-list"></div>
   </div>
 </div>
@@ -198,4 +215,4 @@
   </div>
 </div>
 
-<script src="/static/app.js?v=20261011-flow2"></script>
+<script src="/static/app.js?v=20261201-scan-time-monitor"></script>

@@ -18,6 +18,12 @@ let OPENED_CANDIDATE_RUN = null;
 let CANDIDATE_SIGNATURE = "";
 let POLL_SEQUENCE = 0;
 let POLL_APPLIED = 0;
+let MAP_IMAGE_SEQUENCE = 0;
+let MAP_IMAGE_APPLIED = 0;
+let MAP_IMAGE_GENERATION = 0;
+let MAP_VIEW_KEY = "";
+let RESTORE_TOKEN = "";
+let RESTORE_CONFIRMING = false;
 
 function localizationProgress() {
   const loc = CURLOC || {};
@@ -44,7 +50,7 @@ function localizationProgress() {
 function renderLocalizationProgress() {
   const panel = document.getElementById("loc-progress");
   if (!panel) return;
-  panel.hidden = CURENGINE !== "slam_toolbox" || CURMODE !== "localization";
+  panel.hidden = CURENGINE !== "slam_toolbox" || CURMODE !== "localization" || MI?.checkpoint_restore?.state === "waiting_for_position";
   if (panel.hidden) return;
   const p = localizationProgress();
   panel.dataset.state = p.key;
@@ -134,8 +140,12 @@ function p2w(sx, sy) {
   return [center[0] + (sx - cv.width / 2) / pxPerM, center[1] - (sy - cv.height / 2) / pxPerM];
 }
 function reloadMapImg() {
+  const request = ++MAP_IMAGE_SEQUENCE;
+  const generation = MAP_IMAGE_GENERATION;
   let i = new Image();
   i.onload = () => {
+    if (generation !== MAP_IMAGE_GENERATION || request < MAP_IMAGE_APPLIED) return;
+    MAP_IMAGE_APPLIED = request;
     mapImg = i;
     draw();
   };
@@ -201,14 +211,14 @@ function draw() {
   // range overlay: what the robot sees right now, in map coordinates. If these
   // returns do not sit on the walls of the underlay, localization is off — which
   // is the whole reason for drawing them.
-  if (RANGE.cloud && RANGE.cloud.pts && RANGE.cloud.pts.length) {
+  if (!MI?.checkpoint_restore?.preview && RANGE.cloud && RANGE.cloud.pts && RANGE.cloud.pts.length) {
     cx.fillStyle = "rgba(80,180,230,0.45)";
     for (const q of RANGE.cloud.pts) {
       let p = w2p(q[0], q[1]);
       cx.fillRect(p[0] - 1, p[1] - 1, 2, 2);
     }
   }
-  if (RANGE.scan && RANGE.scan.pts && RANGE.scan.pts.length) {
+  if (!MI?.checkpoint_restore?.preview && RANGE.scan && RANGE.scan.pts && RANGE.scan.pts.length) {
     cx.fillStyle = "#39d353";
     for (const q of RANGE.scan.pts) {
       let p = w2p(q[0], q[1]);
@@ -437,6 +447,55 @@ async function finishPose() {
   ).json();
   setStatus(r.detail || "seeded");
 }
+function updateRestoreConfirmation() {
+  const ack = document.getElementById("restore-position-ready");
+  const button = document.getElementById("restore-confirm");
+  if (button) button.disabled = !RESTORE_TOKEN || !ack?.checked || RESTORE_CONFIRMING;
+}
+
+function renderCheckpointRestore(restore) {
+  const panel = document.getElementById("checkpoint-restore");
+  if (!panel) return;
+  const waiting = restore?.state === "waiting_for_position";
+  const token = waiting ? restore.token : "";
+  if (token !== RESTORE_TOKEN) {
+    RESTORE_TOKEN = token;
+    document.getElementById("restore-position-ready").checked = false;
+    if (waiting) {
+      RANGE = {};
+      setPoseArmed(false);
+      userMoved = false;
+      fitView();
+    }
+  }
+  panel.hidden = !waiting;
+  if (waiting) {
+    document.getElementById("checkpoint-restore-detail").textContent =
+      `Checkpoint ${restore.checkpoint_id.slice(0, 12)} · ${restore.graph.nodes} nodes. A preview does not indicate a localized robot.`;
+  }
+  for (const id of ["btn-reloc", "btn-pose", "btn-mapping", "btn-localization"]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = waiting;
+  }
+  const save = document.getElementById("tool-save");
+  if (save) save.disabled = !!restore?.preview;
+  updateRestoreConfirmation();
+}
+
+async function confirmCheckpointRestore() {
+  if (!RESTORE_TOKEN || RESTORE_CONFIRMING || !document.getElementById("restore-position-ready").checked) return;
+  const token = RESTORE_TOKEN;
+  RESTORE_CONFIRMING = true;
+  updateRestoreConfirmation();
+  try {
+    await runExclusive("Starting checkpoint localization", "Verify the robot pose using live scans, then resume mapping.",
+      () => mappingPost("/api/checkpoints/restore/confirm", {token, position_confirmed: true}));
+  } finally {
+    RESTORE_CONFIRMING = false;
+    renderCheckpointRestore(MI?.checkpoint_restore);
+  }
+}
+
 async function poll() {
   try {
     const request = ++POLL_SEQUENCE;
@@ -444,6 +503,15 @@ async function poll() {
     if (request < POLL_APPLIED) return;
     POLL_APPLIED = request;
     MI = s;
+    const restoreView = s.checkpoint_restore;
+    const viewKey = [s.engine, s.generation, s.map_id,
+      restoreView?.preview ? "checkpoint:" + restoreView.session_id + ":" + restoreView.checkpoint_id : "live"].join("|");
+    if (viewKey !== MAP_VIEW_KEY) {
+      MAP_VIEW_KEY = viewKey;
+      MAP_IMAGE_GENERATION++;
+      mapImg = null;
+      if (s.has_map) reloadMapImg();
+    }
     if (s.mode) CURMODE = s.mode;
     CURENGINE = s.engine || "";
     CURLOCALIZER = s.localizer || "";
@@ -456,9 +524,11 @@ async function poll() {
     applyMode();
     renderCheckpointState(s.mapping_session);
     applyTrust();
+    renderCheckpointRestore(s.checkpoint_restore);
     setPose(
       s.has_map
         ? "map " +
+            (s.map_id ? s.map_id + " · " : "") +
             s.width +
             "×" +
             s.height +
@@ -494,12 +564,28 @@ setInterval(poll, 1000);
 poll();
 
 function renderCheckpointState(session) {
+  if (CHECKPOINT_CONTEXT) {
+    const old = JSON.parse(CHECKPOINT_CONTEXT);
+    if (old.generation !== MI?.generation) {
+      ++CHECKPOINT_REQUEST;
+      CHECKPOINT_CONTEXT = "";
+      document.getElementById("checkpoint-list").replaceChildren();
+      document.getElementById("checkpoint-context").textContent = "Map context changed. Reloading checkpoints...";
+      if (paneOpen("checkpointpanel")) loadCheckpoints();
+    }
+  }
   const supported = !!session?.supported;
   for (const id of ["tool-checkpoints", "tab-checkpointpanel", "new-mapping", "checkpoint-status"]) {
     const el = document.getElementById(id);
     if (el) el.hidden = !supported;
   }
   if (!supported) return;
+  if (MI?.checkpoint_restore?.preview) {
+    const waiting = MI.checkpoint_restore.state === "waiting_for_position";
+    document.getElementById("checkpoint-status").textContent = waiting ? "Checkpoint restore: waiting for placement confirmation" : "Checkpoint restore: localizing";
+    document.getElementById("checkpoint-policy").textContent = "Mapping and automatic checkpoints resume after localization verification succeeds.";
+    return;
+  }
   const last = session.last_checkpoint;
   const text = session.error ? "Checkpoint error: " + session.error
     : session.state === "saving" ? "Saving checkpoint · mapping continues"
@@ -516,7 +602,7 @@ async function mappingPost(path, body) {
 }
 
 async function doContinueMapping(mapId) {
-  await runExclusive("Preparing continued mapping", "Checking the saved graph; initial localization must pass before mapping starts.",
+  await runExclusive(`Preparing continued mapping: ${mapId}`, `Checking saved map ${mapId}; initial localization must pass before mapping starts.`,
     () => mappingPost("/api/mapping/start", {base_map_id: mapId}));
 }
 
@@ -530,10 +616,28 @@ async function doCheckpoint() {
   await mappingPost("/api/checkpoints/create", {});
 }
 
+function checkpointRestoreSupported() {
+  return !!MI?.checkpoint_restore;
+}
+
 async function loadCheckpoints() {
-  const out = await (await fetch("/api/checkpoints")).json();
+  const request = ++CHECKPOINT_REQUEST;
+  const scope = document.getElementById("checkpoint-scope").value;
   const list = document.getElementById("checkpoint-list");
+  // Hide stale cards immediately while switching scope or awaiting fresh data.
   list.replaceChildren();
+  document.getElementById("checkpoint-context").textContent = "Loading checkpoints...";
+  try {
+  const out = await (await fetch("/api/checkpoints?" + new URLSearchParams({scope}))).json();
+  if (request !== CHECKPOINT_REQUEST || scope !== document.getElementById("checkpoint-scope").value) return;
+  if (!out.ok) throw new Error(out.detail || "Cannot load checkpoints");
+  if (!out.context || out.scope !== scope) throw new Error("Restart the mapping service to enable scoped checkpoint lists.");
+  const context = out.context || {};
+  if (MI && context.generation !== MI.generation) return;
+  CHECKPOINT_CONTEXT = JSON.stringify(context);
+  document.getElementById("checkpoint-context").textContent =
+    scope === "all" ? "All historical sessions. Check the source before restoring." :
+    `Map: ${context.map_id || "Unnamed / live"} · Session: ${(scope === "parent" ? context.parent_session_id : context.session_id) || "none"}`;
   for (const checkpoint of out.checkpoints || []) {
     const card = document.createElement("div");
     card.className = "mapitem";
@@ -542,19 +646,44 @@ async function loadCheckpoints() {
     preview.src = "/api/checkpoints/preview.png?" + new URLSearchParams({session_id: checkpoint.session_id, checkpoint_id: checkpoint.checkpoint_id});
     const info = document.createElement("div");
     info.className = "mi";
-    info.textContent = `${new Date(checkpoint.created_at * 1000).toLocaleString()} · ${checkpoint.reason} · ${checkpoint.graph.nodes} nodes · capture ${checkpoint.capture_ms.toFixed(0)} ms`;
+    info.textContent = `Map: ${checkpoint.base_map_id || "Unnamed / live"} · Session: ${checkpoint.session_id} · ${new Date(checkpoint.created_at * 1000).toLocaleString()} · ${checkpoint.reason} · ${checkpoint.graph.nodes} nodes · capture ${checkpoint.capture_ms.toFixed(0)} ms`;
+    if (checkpoint.restored_from) {
+      info.textContent += ` · Restored from session: ${checkpoint.restored_from.session_id}`;
+    }
     const restore = document.createElement("button");
     restore.className = "btn sm";
-    restore.textContent = "Restore & continue";
+    restore.textContent = "Restore and preview";
+    restore.disabled = !checkpointRestoreSupported();
+    restore.title = restore.disabled ? "Restart the mapping service first. The running backend does not support placement confirmation." : "";
     restore.onclick = async () => {
-      if (!(await askConfirm("Restore this checkpoint?", "The current live graph is replaced. The robot will localize again before mapping continues.", {danger: true, yes: "Restore"}))) return;
-      await runExclusive("Restoring checkpoint", "Checking the saved files and preparing initial localization.",
+      if (!checkpointRestoreSupported()) {
+        setStatus("Restart the mapping service first to prevent the old backend from localizing before placement confirmation.");
+        return;
+      }
+      if (CHECKPOINT_CONTEXT !== JSON.stringify(context) || request !== CHECKPOINT_REQUEST ||
+          (MI && context.generation !== MI.generation)) {
+        setStatus("Checkpoint context changed. Refresh the list before restoring."); return;
+      }
+      const source = `Source map: ${checkpoint.base_map_id || "Unnamed / live"}. Session: ${checkpoint.session_id}. `;
+      if (!(await askConfirm("Restore this checkpoint?", source + "Unsaved mapping progress will be replaced. The checkpoint map will be displayed first. Localization waits for your robot placement confirmation.", {danger: true, yes: "Restore and preview"}))) return;
+      if (CHECKPOINT_CONTEXT !== JSON.stringify(context) ||
+          (MI && context.generation !== MI.generation) ||
+          scope !== document.getElementById("checkpoint-scope").value) {
+        setStatus("Checkpoint context changed. Review the list and confirm again."); return;
+      }
+      const result = await runExclusive("Preparing checkpoint preview", "Validating the native map, then waiting for robot placement confirmation.",
         () => mappingPost("/api/checkpoints/restore", {session_id: checkpoint.session_id, checkpoint_id: checkpoint.checkpoint_id}));
+      if (result?.ok) closeDock();
     };
     card.append(preview, info, restore);
     list.appendChild(card);
   }
-  if (!list.children.length) list.textContent = out.detail || "No checkpoints yet. They appear automatically as mapping progresses.";
+  if (!list.children.length) list.textContent = out.detail || "No checkpoints in this scope.";
+  } catch (error) {
+    if (request !== CHECKPOINT_REQUEST) return;
+    list.replaceChildren();
+    document.getElementById("checkpoint-context").textContent = "Cannot load checkpoints: " + error.message;
+  }
 }
 setInterval(() => { if (paneOpen("checkpointpanel")) loadCheckpoints(); }, 5000);
 
@@ -586,7 +715,7 @@ async function loadLib() {
       resume.textContent = "Continue mapping";
       resume.onclick = () => doContinueMapping(x.map_id);
       d.querySelector(".acts").appendChild(resume);
-      const local = document.createElement("a");
+      const local = document.createElement("button");
       local.className = "btn sm";
       local.href = "/local-update?map_id=" + encodeURIComponent(x.map_id);
       local.textContent = "Local rebuild";
