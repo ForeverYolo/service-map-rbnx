@@ -32,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 from . import lifecycle, localizers, map_ops
+from .trust_monitor import TrustMonitor
 
 log = logging.getLogger("mapping_rbnx.webui")
 
@@ -86,6 +87,8 @@ def set_sensor_topics(scan: str = "", cloud: str = "") -> None:
              _sensor_topics["scan"] or "<none>", _sensor_topics["cloud"] or "<none>")
 _subscribed = False
 _sub_lock = threading.Lock()
+_scan_evidence_lock = threading.Lock()
+_scan_evidence = collections.deque(maxlen=12)
 # Keep the dedicated node + executor alive for the process lifetime.
 _webui_node = None
 _webui_exec = None
@@ -433,6 +436,8 @@ def _subscribe_range_sensors(node) -> None:
         _latest["scan"] = _scan_points(msg)
         _latest["scan_msg"] = msg
         _latest["scan_at"] = time.time()
+        with _scan_evidence_lock:
+            _scan_evidence.append((lifecycle.current().get("generation"), msg, time.time()))
 
     scan_topic = _sensor_topics.get("scan") or ""
     cloud_topic = _sensor_topics.get("cloud") or ""
@@ -540,6 +545,11 @@ TRUST_PERIOD_S = 2.0
 # says what the last quarter-minute looked like, which is what an operator
 # glancing at the page needs to know.
 TRUST_WINDOW = 7
+# SLAM uses a separate runtime evaluator. Keep the RTAB-Map path unchanged.
+_slam_trust_lock = threading.RLock()
+_slam_trust = TrustMonitor(localizers.SCAN_FIT_MIN, WITHDRAW_AFTER_S, TRUST_WINDOW, TRUST_PERIOD_S)
+TRUST_SCAN_MAX_AGE_S = 1.0
+TRUST_BATCH_SPAN_S = .8
 
 
 def _localizer_is_live(max_age_s: float = 5.0) -> bool:
@@ -573,17 +583,153 @@ def _stale_inputs(now: float) -> str:
     return ""
 
 
+def _slam_trust_context():
+    live, run = lifecycle.current(), map_ops._LOCALIZATION.snapshot()
+    return (live.get("map_id", ""), live.get("generation"), run.get("run_id")), live, run
 
 
+def _aligned_scan_evidence(generation, ready_at):
+    """Latest map correction × historical odom/sensor pose at each scan time.
+
+    Never substitute a latest robot pose if historical TF is unavailable.
+    The returned pose is the laser origin, so mounting yaw/translation is
+    included exactly once rather than assuming the scan originates at base.
+    """
+    if _webui_node is None or _tf_buffer is None:
+        return [], "Scan-time TF is unavailable.", False
+    import rclpy
+    now_ns = _webui_node.get_clock().now().nanoseconds
+    odom = os.environ.get("MAPPING_ODOM_FRAME") or localizers._CONFIG.get("odom_frame", "odom")
+    try:
+        correction = _tf_buffer.lookup_transform(MAP_FRAME, odom, rclpy.time.Time())
+        stamp = correction.header.stamp
+        correction_age = (now_ns-stamp.sec*1000000000-stamp.nanosec)/1e9
+        if correction_age > STALE_AFTER_S or correction_age < -STALE_AFTER_S:
+            return [], "Map correction timestamp is stale or outside the clock range.", False
+    except Exception as exc:
+        return [], "Map correction unavailable: " + str(exc), False
+    with _scan_evidence_lock:
+        cached = list(_scan_evidence)
+    if not cached:
+        return [], "No independent laser scans received.", False
+    fresh = {}
+    newest_age = None
+    for epoch, scan, received_at in cached:
+        if epoch != generation or received_at < ready_at:
+            continue
+        stamp = scan.header.stamp
+        ns = stamp.sec*1000000000+stamp.nanosec
+        age = (now_ns-ns)/1e9
+        newest_age = age if newest_age is None else min(newest_age, age)
+        if ns <= 0 or age < -.1 or age > TRUST_SCAN_MAX_AGE_S:
+            continue
+        fresh[(scan.header.frame_id,ns)] = (scan, received_at, age)
+    if not fresh:
+        return [], "No fresh source-timestamped scan in the current localization context.", newest_age is not None and 0 <= newest_age <= TRUST_SCAN_MAX_AGE_S
+    newest = max(key[1] for key in fresh)
+    rows=[];errors=[]
+    for key,(scan,received_at,age) in sorted(fresh.items(),key=lambda p:p[0][1])[-3:]:
+        if (newest-key[1])/1e9 > TRUST_BATCH_SPAN_S:
+            continue
+        try:
+            tf = _tf_buffer.lookup_transform_full(target_frame=MAP_FRAME,
+                target_time=rclpy.time.Time(), source_frame=scan.header.frame_id.lstrip("/"),
+                source_time=rclpy.time.Time.from_msg(scan.header.stamp), fixed_frame=odom)
+            t,q = tf.transform.translation,tf.transform.rotation
+            pose=(t.x,t.y,math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
+            if not all(math.isfinite(v) for v in pose):
+                raise ValueError("nonfinite scan-time transform")
+            rows.append(dict(key=key, scan=scan, pose=pose, source_stamp=key[1]/1e9,
+                source_age_s=round(age,4), received_at=received_at,
+                correction_age_s=round(correction_age,4)))
+        except Exception as exc:
+            errors.append(str(exc))
+    return rows, ("Historical scan-time TF unavailable: " + errors[-1]) if errors and not rows else "", False
 
 
+def _slam_localization_trust():
+    context,live,run = _slam_trust_context()
+    if map_ops.checkpoint_restore_waiting() or live.get("mode") != "localization":
+        with _slam_trust_lock:
+            _slam_trust.reset(None)
+        return {}
+    if run.get("map_id") != live.get("map_id", "") or run.get("generation") != live.get("generation"):
+        return {"verdict":"unknown", "threshold":localizers.SCAN_FIT_MIN,
+                "detail":"Waiting for the current map generation to finish localization."}
+    # Runtime monitoring never scores the old engine while initialization owns
+    # the frame; in particular it must not reuse pre-verification PF poses.
+    if run.get("state") == "failed" and run.get("phase") == "failed":
+        with _slam_trust_lock:
+            result=_slam_trust.observe(context,time.monotonic(),[],
+                reason="Localization failed; waiting before retry: "+run.get("detail", ""))
+        return _apply_slam_trust_result(context,result)
+    if run.get("state") != "done" or run.get("phase") != "ready":
+        with _slam_trust_lock:
+            _slam_trust.reset(None)
+        return {"verdict":"unknown", "threshold":localizers.SCAN_FIT_MIN,
+                "detail":"Runtime scan monitoring starts after localization verification."}
+    map_id = live.get("map_id", "")
+    directory = os.path.join(MAPS_DIR,map_id) if map_id else map_ops.localization_map_directory()
+    if not directory:
+        return {}
+    with _slam_trust_lock:
+        if not _slam_trust.due(context,time.monotonic()):
+            result = dict(_slam_trust.result)
+        else:
+            started=time.perf_counter()
+            if _slam_trust.context != context:
+                _slam_trust.reset(context)
+                _slam_trust.grid=localizers.load_grid(directory)
+            rows,reason,pending=_aligned_scan_evidence(context[1],run.get("phase_started_at",0.))
+            observations=[]
+            if _slam_trust.grid is None:
+                rows=[];reason="Saved occupancy grid is unavailable.";pending=False
+            for row in rows:
+                fit,detail=localizers.scan_fit_of(_slam_trust.grid,row.pop("scan"),row["pose"])
+                observations.append(dict(row,fit=fit,detail=detail))
+            # Every score is tied to one source stamp. A repeated HTTP poll is
+            # not independent evidence and cannot advance the withdrawal timer.
+            if rows and all(tuple(r['key']) in _slam_trust.seen for r in rows):
+                pending=True
+            result=_slam_trust.observe(context,time.monotonic(),observations,reason=reason,pending=pending)
+            result['method']='scan_time_batch'
+            result['evaluation_ms']=round((time.perf_counter()-started)*1000,3)
+            _slam_trust.result.update(method='scan_time_batch',evaluation_ms=result['evaluation_ms'])
+            log.info("localization_monitor %s",json.dumps(result))
+    return _apply_slam_trust_result(context,result)
 
 
+def _apply_slam_trust_result(context,result):
+    # Commands always acquire COMMAND before monitor state. Never wait for a
+    # command or cancellation while holding the scoring lock.
+    if result.get('recovery_due'):
+        with map_ops._SLAM_COMMAND:
+            current,cur_live,cur_run=_slam_trust_context()
+            if current==context and cur_live.get('mode')=='localization' and cur_run.get('map_id')==cur_live.get('map_id','') and cur_run.get('generation')==cur_live.get('generation') and ((cur_run.get('phase')=='ready' and cur_run.get('state')=='done') or (cur_run.get('phase')=='failed' and cur_run.get('state')=='failed' and result.get('kind')=='stale')) and not map_ops.checkpoint_restore_waiting():
+                with _slam_trust_lock:
+                    claimed=_slam_trust.claim(context,result.get('seq'))
+                if claimed:
+                    _log_add('load',f"Aligned laser evidence is {result['verdict']} for {result['bad_for_s']:.1f}s; requesting relocalization ({result.get('fit')}).")
+                    out=map_ops.relocalize_impl()
+                    with _slam_trust_lock:
+                        _slam_trust.finish(context,bool(out.get('ok')),time.monotonic())
+                    result['withdrawn']=bool(out.get('ok'))
+                    if not out.get('ok'):
+                        _log_add('load','Automatic relocalization refused: '+out.get('detail',''))
+    # Do not expose a result computed against a superseded map/run.
+    if _slam_trust_context()[0] != context:
+        return {"verdict":"unknown", "threshold":localizers.SCAN_FIT_MIN,
+                "detail":"Localization context changed; waiting for synchronized observations."}
+    return result
 
 
 def _localization_trust() -> dict:
+    if map_ops.active_algo() == "slam_toolbox":
+        return _slam_localization_trust()
+    return _legacy_localization_trust()
 
 
+def _legacy_localization_trust() -> dict:
     """Whether the live pose is supported by the map, recomputed periodically.
 
     Returns {} outside localization mode; otherwise a verdict of `ok`,
