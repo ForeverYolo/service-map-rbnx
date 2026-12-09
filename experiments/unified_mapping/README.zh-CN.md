@@ -68,14 +68,14 @@ bash experiments/unified_mapping/run_lab.sh benchmark.py \
 
 `crash_test.py --source <完整检查点目录> --out <新目录>` 会复制有效检查点，启动真实写子进程，在第一图文件 fsync 后、第二图文件不存在时 SIGKILL；验证旧 latest 和旧图仍有效、staging 不出现在列表中。这模拟进程崩溃，不模拟设备掉电。
 
-`test_slam_checkpoints.py` 包含面积累计、原子事务、损坏/路径验证、后台非阻塞、保留策略、失败不推进水位、异常停建、旧节点变形、服务客户端清理和 zombie 进程组处理等回归。
+`tests/test_slam_checkpoints.py` 包含面积累计、原子事务、损坏/路径验证、后台非阻塞、保留策略、失败不推进水位、异常停建、旧节点变形、服务客户端清理和 zombie 进程组处理等回归。
 
 完整测试在已 source ROS 和生成接口的环境运行：
 
 ```bash
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 /usr/bin/python3 -m pytest -q -p no:cacheprovider
 node --check src/mapping_rbnx/webui_static/app.js
-node test_webui_localization.js
+node tests/test_webui_localization.js
 ```
 
 上游快照基线有两个相同的既有失败（test_package_manifests 的候选契约、test_rtabmap_profiles 的只读挂载断言）；本次新增功能不修改这两个不相关问题。交付包含基线与最终原始日志，不能把完整测试描述为全绿。

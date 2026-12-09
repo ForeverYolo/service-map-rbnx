@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-PATH = Path(__file__).parent / "launch/slam_toolbox_localization.launch.py"
+PATH = Path(__file__).resolve().parents[1] / "launch/slam_toolbox_localization.launch.py"
 spec = importlib.util.spec_from_file_location("mapping_localization_launch_test", PATH)
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)

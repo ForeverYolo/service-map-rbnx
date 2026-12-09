@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from mapping_rbnx import localizers  # noqa: E402
 
@@ -172,7 +172,7 @@ class RelocalizationHandoverTests(unittest.TestCase):
         # default and speaks only when a caller has taken the engine off the
         # frame first; two publishers make the robot teleport between their
         # answers, which is what this guards.
-        with open(os.path.join(os.path.dirname(__file__), "launch",
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch",
                                "localization_2d.launch.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn('DeclareLaunchArgument("tf_broadcast", default_value="false")', src)
@@ -184,7 +184,7 @@ class RelocalizationHandoverTests(unittest.TestCase):
         # swaps to slam_toolbox's localization executable instead, and that one
         # must not close loops: a closure against a fixed map has nothing to
         # correct and wrenched a correctly localized robot three metres sideways.
-        with open(os.path.join(os.path.dirname(__file__), "launch",
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch",
                                "slam_toolbox_localization.launch.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("map_slam_localization_node", src)
@@ -252,11 +252,11 @@ class ConvergenceTests(unittest.TestCase):
 
 class LaunchFileTests(unittest.TestCase):
     def test_launch_file_ships_with_the_package(self):
-        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(__file__),
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                                     "launch", "localization_2d.launch.py")))
 
     def test_launch_declares_every_argument_the_module_passes(self):
-        with open(os.path.join(os.path.dirname(__file__), "launch",
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch",
                                "localization_2d.launch.py"), encoding="utf-8") as fh:
             src = fh.read()
         for arg in ("localizer", "map_yaml", "scan_topic", "base_frame", "odom_frame",
@@ -264,7 +264,7 @@ class LaunchFileTests(unittest.TestCase):
             self.assertIn(f'DeclareLaunchArgument("{arg}"', src, f"{arg} is passed but not declared")
 
     def test_beluga_uses_its_packaged_executable_and_stable_pose_topic(self):
-        with open(os.path.join(os.path.dirname(__file__), "launch",
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "launch",
                                "localization_2d.launch.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn('"amcl_node" if localizer == "beluga"', src)
@@ -272,7 +272,7 @@ class LaunchFileTests(unittest.TestCase):
         self.assertNotIn('package.replace("_", "-")', src)
 
     def test_localization_boot_starts_engine_supervisor_idle(self):
-        with open(os.path.join(os.path.dirname(__file__), "scripts",
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts",
                                "start_engine.sh"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn('if [ "${MAP_MODE:-mapping}" = "localization" ]', src)
@@ -466,7 +466,7 @@ class SlamToolboxParamTests(unittest.TestCase):
     """A mistyped scan-matching knob must fail at init, not at map time."""
 
     def test_shutdown_reaps_the_recorded_slam_toolbox_process_group(self):
-        root = os.path.dirname(__file__)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "scripts", "stop.sh"), encoding="utf-8") as f:
             stop_source = f.read()
         with open(os.path.join(root, "scripts", "start_engine.sh"), encoding="utf-8") as f:
@@ -478,7 +478,7 @@ class SlamToolboxParamTests(unittest.TestCase):
         self.assertIn('trap cleanup_slam_toolbox EXIT', engine_source)
 
     def test_native_launch_directory_is_used_for_both_slam_toolbox_nodes(self):
-        root = os.path.dirname(__file__)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "scripts", "start_engine.sh"), encoding="utf-8") as f:
             source = f.read()
         self.assertIn(
@@ -513,7 +513,7 @@ class SlamToolboxParamTests(unittest.TestCase):
             self.assertIn(expect, str(ctx.exception))
 
     def test_start_engine_forwards_every_key_the_bridge_writes(self):
-        with open(os.path.join(os.path.dirname(__file__), "scripts", "start_engine.sh"),
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "start_engine.sh"),
                   encoding="utf-8") as fh:
             src = fh.read()
         for key in self.bridge.SLAM_TOOLBOX_KEYS.values():
@@ -617,7 +617,7 @@ class SavedMapThresholdTests(unittest.TestCase):
 
     def _written_free_thresh(self):
         import re
-        here = os.path.dirname(__file__)
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         src = open(os.path.join(here, "scripts", "save_map.py"), encoding="utf-8").read()
         m = re.search(r"free_thresh: ([0-9.]+)", src)
         self.assertIsNotNone(m, "save_map.py no longer writes free_thresh")

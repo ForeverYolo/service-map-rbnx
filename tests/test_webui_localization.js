@@ -2,7 +2,7 @@
 const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
-const source = fs.readFileSync(__dirname + '/src/mapping_rbnx/webui_static/app.js', 'utf8');
+const source = fs.readFileSync(__dirname + '/../src/mapping_rbnx/webui_static/app.js', 'utf8');
 const progress = source.slice(source.indexOf('function localizationProgress('), source.indexOf('setInterval(renderLocalizationProgress'));
 const candidates = source.slice(source.indexOf('function syncCandidates('), source.indexOf('function togglePanel('));
 const elements = {};

@@ -6,7 +6,7 @@ import re
 import unittest
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 MANIFESTS = (
     "package_manifest.yaml",
     "package_manifest.jetson-native.yaml",

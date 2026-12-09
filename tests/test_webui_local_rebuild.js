@@ -5,7 +5,7 @@ const ctx={console,URLSearchParams,document:{getElementById:get,body:{classList:
 ctx.Image=class{async decode(){}};
 ctx.fetch=async()=>({ok:true,json:async()=>({width:90,height:80,resolution:1,origin:[-2,-3,0],preview:'prepared'})});
 let commands=[];ctx.mappingPost=async(url,body)=>{commands.push({url,body});return {ok:true,temporary:true,preparation_id:'token'};};
-vm.createContext(ctx);vm.runInContext(fs.readFileSync(require('path').join(__dirname,'src/mapping_rbnx/webui_static/app.js'),'utf8').split('// End of main-canvas local rebuild controls.')[0],ctx);
+vm.createContext(ctx);vm.runInContext(fs.readFileSync(require('path').join(__dirname,'../src/mapping_rbnx/webui_static/app.js'),'utf8').split('// End of main-canvas local rebuild controls.')[0],ctx);
 const state=vm.runInContext('LOCAL_REBUILD',ctx);
 state.active=true;state.meta={origin:[0,0,0],width:100,height:100,resolution:1};state.generation=3;state.serial=1;state.source='source';
 ctx.syncLocalRebuild();assert.equal(ctx.cv.style.cursor,'crosshair');

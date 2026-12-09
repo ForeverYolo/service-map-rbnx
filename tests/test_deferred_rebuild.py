@@ -17,7 +17,7 @@ def pending():
 
 
 def test_guard_is_scoped_to_mapping_node(tmp_path, monkeypatch):
-    path=Path(__file__).parent/'launch/slam_toolbox_2d.launch.py'
+    path=Path(__file__).resolve().parents[1]/'launch/slam_toolbox_2d.launch.py'
     spec=importlib.util.spec_from_file_location('regional_launch_test',path)
     launch=importlib.util.module_from_spec(spec);spec.loader.exec_module(launch)
     monkeypatch.setattr(launch,'_PKG_DIR',str(tmp_path))
