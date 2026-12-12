@@ -162,6 +162,44 @@ class CommandLockTest(unittest.TestCase):
         self.assertEqual(most, [1, 1, 1, 1])
 
 
+class RuntimeCopyCleanupTest(unittest.TestCase):
+    def test_a_copy_that_fails_its_check_is_removed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        saved = os.path.join(tmp.name, "rtabmap.db")
+        open(saved, "wb").close()
+        runtime = os.path.join(tmp.name, "runtime")
+        with (patch.object(map_ops, "RUNTIME_DB_DIR", runtime),
+              patch.object(map_ops, "_sqlite_quick_check", return_value=(False, "malformed")),
+              self.assertRaisesRegex(RuntimeError, "malformed")):
+            map_ops._runtime_db_copy(saved, "office")
+        self.assertEqual(os.listdir(runtime), [])
+
+    def test_two_copies_in_the_same_millisecond_are_two_files(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        saved = os.path.join(tmp.name, "rtabmap.db")
+        open(saved, "wb").close()
+        with (patch.object(map_ops, "RUNTIME_DB_DIR", os.path.join(tmp.name, "runtime")),
+              patch.object(map_ops, "_sqlite_quick_check", return_value=(True, "ok")),
+              patch.object(map_ops.time, "time", return_value=1700000000.0)):
+            first = map_ops._runtime_db_copy(saved, "office")
+            second = map_ops._runtime_db_copy(saved, "office")
+        self.assertNotEqual(first, second)
+        self.assertTrue(os.path.isfile(first) and os.path.isfile(second))
+
+    def test_an_acknowledged_swap_leaves_only_the_new_copy_of_that_map(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        names = ["office-1.db", "office-1.db.back", "office-2.db", "office-3.db",
+                 "office-annex-1.db", "lab-1.db"]
+        for name in names:
+            open(os.path.join(tmp.name, name), "wb").close()
+        with patch.object(map_ops, "RUNTIME_DB_DIR", tmp.name):
+            map_ops._remove_old_runtime_copies("office", keep=os.path.join(tmp.name, "office-3.db"))
+        self.assertEqual(sorted(os.listdir(tmp.name)), ["lab-1.db", "office-3.db", "office-annex-1.db"])
+
+
 class LoadMapTransactionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -198,6 +236,9 @@ class LoadMapTransactionTest(unittest.TestCase):
                 side_effect=lambda *_: order.append("load") or (True, "ok"),
             ),
             patch.object(
+                map_ops, "_remove_old_runtime_copies", side_effect=lambda *_a, **_k: order.append("cleanup")
+            ),
+            patch.object(
                 map_ops,
                 "_publish_full_map",
                 side_effect=lambda *_args, **_kwargs: order.append("publish")
@@ -226,17 +267,23 @@ class LoadMapTransactionTest(unittest.TestCase):
         self.assertEqual(
             order,
             # The cap is lifted after the switch: the database open before it is about to be
-            # replaced and must not be reloaded with every node first.
-            ["copy", "mode", "memory", "load", "identity", "publish", "subscribe", "verify"],
+            # replaced and must not be reloaded with every node first. Earlier copies go only
+            # once RTAB-Map has opened the new one.
+            ["copy", "mode", "memory", "load", "cleanup", "identity", "publish", "subscribe", "verify"],
         )
         self.assertIn("verified fresh occupancy", result["detail"])
 
     def test_mode_switch_failure_never_loads_database(self):
+        unopened = os.path.join(self.tmp.name, "target-1.db")
+        earlier = os.path.join(self.tmp.name, "target-0.db")
+        for path in (unopened, earlier):
+            open(path, "wb").close()
         with (
             patch.object(map_ops, "MAPS_DIR", self.tmp.name),
+            patch.object(map_ops, "RUNTIME_DB_DIR", self.tmp.name),
             patch.object(map_ops, "_sqlite_quick_check", return_value=(True, "ok")),
             patch.object(map_ops, "_get_node", return_value=object()),
-            patch.object(map_ops, "_runtime_db_copy", return_value="/runtime/target.db"),
+            patch.object(map_ops, "_runtime_db_copy", return_value=unopened),
             patch.object(map_ops, "_set_mode", return_value=(False, "mode failed")),
             patch.object(map_ops, "_load_database") as load,
         ):
@@ -245,6 +292,28 @@ class LoadMapTransactionTest(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("before load", result["detail"])
         load.assert_not_called()
+        # The copy RTAB-Map was never asked to open goes; one it may still have open stays.
+        self.assertFalse(os.path.exists(unopened))
+        self.assertTrue(os.path.exists(earlier))
+
+    def test_a_refused_memory_parameter_removes_the_unopened_copy(self):
+        unopened = os.path.join(self.tmp.name, "target-1.db")
+        open(unopened, "wb").close()
+        with (
+            patch.object(map_ops, "MAPS_DIR", self.tmp.name),
+            patch.object(map_ops, "RUNTIME_DB_DIR", self.tmp.name),
+            patch.object(map_ops, "_sqlite_quick_check", return_value=(True, "ok")),
+            patch.object(map_ops, "_get_node", return_value=object()),
+            patch.object(map_ops, "_runtime_db_copy", return_value=unopened),
+            patch.object(map_ops, "_set_mode", return_value=(True, "ok")),
+            patch.object(map_ops.lifecycle, "set_mode"),
+            patch.object(map_ops, "_apply_memory_params", return_value=(False, "rtabmap refused Rtabmap/MemoryThr")),
+            patch.object(map_ops, "_load_database") as load,
+        ):
+            result = map_ops.load_map_impl("target")
+        self.assertFalse(result["ok"])
+        load.assert_not_called()
+        self.assertFalse(os.path.exists(unopened))
 
     @staticmethod
     def _occupancy(width, height, resolution, data):
