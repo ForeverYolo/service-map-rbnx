@@ -391,11 +391,11 @@ class RtabmapConfigurationTest(unittest.TestCase):
                 ["lidar", "rgbd"], {"lidar_topic": "/scanner/cloud"}
             )
 
-    def test_rtabmap_exit_terminates_the_mapping_launch(self):
+    def test_rtabmap_or_odometry_exit_terminates_the_mapping_launch(self):
         source = (ROOT / "launch" / "rtabmap_2d.launch.py").read_text()
-        self.assertIn("OnProcessExit(", source)
-        self.assertIn("target_action=rtabmap_node", source)
-        self.assertIn('Shutdown(reason="RTAB-Map engine exited")', source)
+        self.assertIn("OnProcessExit(target_action=node, on_exit=[EmitEvent(event=Shutdown(", source)
+        for node in ("rtabmap_node", "icp_odom", "rgbd_odom"):
+            self.assertIn(f"_shutdown_on_exit({node}, ", source)
 
 
 if __name__ == "__main__":
