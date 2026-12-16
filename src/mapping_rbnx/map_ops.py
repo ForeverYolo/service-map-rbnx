@@ -25,6 +25,8 @@ import os
 import shutil
 import glob
 import sqlite3
+import struct
+import zlib
 import threading
 import time
 import functools
@@ -200,6 +202,20 @@ _SLAM_SESSION = None
 _SLAM_SUBSCRIPTION = None
 _SLAM_REENTRY = None
 _LOCAL_REBUILD_PREPARATIONS = {}
+
+
+# RTAB-Map's load, save, mode switch and reset are each several service calls; two at once interleave.
+_RTABMAP_COMMAND = threading.RLock()
+
+
+def _rtabmap_command(function):
+    @functools.wraps(function)
+    def call(*args, **kwargs):
+        if active_algo() != "rtabmap":
+            return function(*args, **kwargs)
+        with _RTABMAP_COMMAND:
+            return function(*args, **kwargs)
+    return call
 
 
 def _slam_command(function):
@@ -846,6 +862,33 @@ def list_maps_impl() -> dict:
 
 
 # ── load_map ──────────────────────────────────────────────────────────────────
+def _drop_partial_optimized_map(db_path: str) -> None:
+    """Remove the optimized record (poses and grid) of `db_path` when it covers only part of the map.
+
+    A database saved under Rtabmap/MemoryThr or Rtabmap/TimeThr stores the record for Working Memory
+    only, and RTAB-Map reuses it in localization; without it RTAB-Map optimizes every node at load.
+    """
+    try:
+        with sqlite3.connect(db_path) as con:
+            (blob,) = con.execute("SELECT opt_ids FROM Admin").fetchone() or (None,)
+            if not blob:
+                return
+            # A zlib-compressed int32 matrix followed by its rows, cols and type.
+            rows, cols, _ = struct.unpack("<3i", blob[-12:])
+            optimized = set(struct.unpack(f"<{rows * cols}i", zlib.decompress(blob[:-12])))
+            # Nodes of the graph: linked to another node and not intermediate. Landmarks have
+            # negative ids.
+            linked = {node for (node,) in con.execute(
+                "SELECT DISTINCT from_id FROM Link JOIN Node ON Node.id = from_id "
+                "WHERE from_id > 0 AND to_id > 0 AND from_id != to_id AND weight >= 0")}
+            # A record of the whole graph can lack a few nodes that joined after the last optimization.
+            if len(linked - optimized) > 0.02 * len(linked):
+                con.execute("UPDATE Admin SET opt_ids = NULL, opt_poses = NULL, opt_map = NULL")
+    except (sqlite3.Error, struct.error, zlib.error) as e:
+        # Older schemas have no opt_ids; the load still works, with the record as saved.
+        log.warning("could not check the optimized record in %s: %s", db_path, e)
+
+
 def _runtime_db_copy(saved_db: str, map_id: str) -> str:
     """Copy an immutable saved DB to a runtime DB used by RTAB-Map.
 
@@ -867,6 +910,7 @@ def _runtime_db_copy(saved_db: str, map_id: str) -> str:
     db_ok, db_detail = _sqlite_quick_check(runtime_db)
     if not db_ok:
         raise RuntimeError(f"runtime db copy failed integrity check: {db_detail}")
+    _drop_partial_optimized_map(runtime_db)
     return runtime_db
 
 
@@ -1348,6 +1392,7 @@ def _finish_target_map_wait(node, barrier: dict, timeout_s: float) -> tuple[bool
 
 
 @_slam_command
+@_rtabmap_command
 def load_map_impl(map_id: str, mode: str = "localization",
                   has_initial_pose: bool = False,
                   x: float = 0.0, y: float = 0.0, theta: float = 0.0) -> dict:
@@ -1358,7 +1403,7 @@ def load_map_impl(map_id: str, mode: str = "localization",
     localization mode, then forces a full optimized map publish so /map reflects
     the saved artifact instead of the previous live mapping session.
     """
-    global _SLAM_REENTRY
+    global _SLAM_REENTRY, _engine_db_unknown
     if active_algo() == "slam_toolbox" and mode == "mapping":
         return start_mapping_impl(map_id, has_initial_pose, x, y, theta)
     map_id = _sanitize_map_id(map_id)
@@ -1470,14 +1515,21 @@ def load_map_impl(map_id: str, mode: str = "localization",
         # the load succeeds. Publish that before the database swap so a load
         # that fails half way cannot leave consumers reading the old mode.
         lifecycle.set_mode(mode)
+        ok2, info2 = _apply_memory_params(
+            node, mode, float(os.environ.get("MAPPING_SET_MODE_TIMEOUT_S", "60")))
+        if not ok2:
+            return {"ok": False, "detail": f"failed to set RTAB-Map's memory parameters before load: {info2}"}
 
         load_timeout_s = float(os.environ.get("MAPPING_LOAD_DATABASE_TIMEOUT_S", "180"))
         log.info("load_map[%s] stage=load_database runtime_db=%s timeout=%.1fs",
                  map_id, runtime_db, load_timeout_s)
         ok, load_detail = _load_database(node, runtime_db, load_timeout_s)
         if not ok:
+            # RTAB-Map may have opened the new database, or may open it yet.
+            _engine_db_unknown = True
             return {"ok": False,
-                    "detail": f"load_database failed: {load_detail} after {load_timeout_s:.0f}s"}
+                    "detail": f"load_database failed: {load_detail} after {load_timeout_s:.0f}s; "
+                              "which database RTAB-Map has open is unknown until a load succeeds"}
         # The swap succeeded: runtime_db is the live database now. Record it
         # here rather than in the callers, so a save_map issued after a web UI
         # load snapshots this database and not the pre-load one.
@@ -1542,6 +1594,8 @@ def load_map_impl(map_id: str, mode: str = "localization",
 # database RTAB-Map is actually writing.
 _active_db: str = ""
 _finalized: bool = False
+# After a load_database that did not answer, _active_db may not be the database RTAB-Map has open.
+_engine_db_unknown: bool = False
 
 
 def _rtabmap_graph_ready(map_dir: str) -> tuple[bool, str]:
@@ -1643,9 +1697,10 @@ def set_active_db(path: str) -> None:
     with the resolved startup database_path, and by load_map_impl once
     RTAB-Map has switched onto a runtime copy.
     """
-    global _active_db, _finalized
+    global _active_db, _finalized, _engine_db_unknown
     _active_db = path or ""
     _finalized = False
+    _engine_db_unknown = False
 
 
 def get_active_db() -> str:
@@ -1726,13 +1781,92 @@ def get_pose_impl(timeout_s: float = 2.0) -> dict:
 
 
 # ── switch_mode ───────────────────────────────────────────────────────────────
+# The memory parameters RTAB-Map was mapping with before a load lifted them, so that mapping
+# can get them back. None while nothing is lifted.
+_mapping_memory_cap: dict[str, str] | None = None
+_MEMORY_CAP_PARAMS = ("Rtabmap/MemoryThr", "Rtabmap/TimeThr")
+
+
+def _is_zero(value: str) -> bool:
+    try:
+        return float(value) == 0
+    except ValueError:
+        return False
+
+
+def _apply_memory_params(node, mode: str, timeout_s: float) -> tuple[bool, str]:
+    """Make RTAB-Map hold every node of the database it opens next (`localization`), or map with
+    the cap it had before that (`mapping`).
+
+    A Working Memory cap is a mapping setting. Kept for a loaded map it would leave /map and loop
+    closure with only as many of its nodes as the cap allows.
+    """
+    global _mapping_memory_cap
+    from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+    from rcl_interfaces.srv import GetParameters, SetParameters
+    from std_srvs.srv import Empty
+    names = [*_MEMORY_CAP_PARAMS, "Mem/InitWMWithAllNodes"]
+    ok, res = _call_service(node, GetParameters, f"{RTABMAP_NS}/get_parameters",
+                            GetParameters.Request(names=names), timeout_s=timeout_s)
+    if not ok:
+        return False, str(res)
+    if len(res.values) != len(names):
+        return False, "rtabmap did not report its memory parameters"
+    *cap, init_all = (value.string_value for value in res.values)
+    lifted = init_all == "true" and all(map(_is_zero, cap))
+    if mode == "localization":
+        if not lifted:
+            # These are the values this engine maps with, whichever launch set them.
+            _mapping_memory_cap = dict(zip(_MEMORY_CAP_PARAMS, cap))
+        wanted = {**dict.fromkeys(_MEMORY_CAP_PARAMS, "0"), "Mem/InitWMWithAllNodes": "true"}
+    elif not lifted or _mapping_memory_cap is None:
+        # Nothing of ours to give back: this engine, possibly started since, has its own values.
+        _mapping_memory_cap = None
+        return True, ""
+    else:
+        wanted = {**_mapping_memory_cap, "Mem/InitWMWithAllNodes": "false"}
+    request = SetParameters.Request(parameters=[
+        Parameter(name=n, value=ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=v))
+        for n, v in wanted.items()])
+    ok, res = _call_service(node, SetParameters, f"{RTABMAP_NS}/set_parameters", request, timeout_s=timeout_s)
+    if not ok:
+        return False, str(res)
+    refused = [f"{n}: {r.reason}" for n, r in zip(wanted, res.results) if not r.successful]
+    if refused:
+        return False, f"rtabmap refused {'; '.join(refused)}"
+    # A synchronous point: RTAB-Map uses the new values from here on.
+    ok, res = _call_service(node, Empty, f"{RTABMAP_NS}/update_parameters", Empty.Request(), timeout_s=timeout_s)
+    if not ok:
+        return False, str(res)
+    if mode == "mapping":
+        # Nothing is lifted any more; an engine started later has its own values.
+        _mapping_memory_cap = None
+    return True, ""
+
+
 def _set_mode(node, mode: str) -> tuple[bool, str]:
-    """Call rtabmap's set_mode_localization|set_mode_mapping (std_srvs/Empty)."""
+    """Switch RTAB-Map between localization and mapping; False means the mode did not change.
+
+    Mapping gets back the memory parameters a load lifted. Localization in place keeps the cap and
+    covers the nodes in Working Memory; `load_map` is what brings in a whole map.
+    """
     from std_srvs.srv import Empty
     srv = "set_mode_localization" if mode == "localization" else "set_mode_mapping"
-    mode_timeout_s = float(os.environ.get("MAPPING_SET_MODE_TIMEOUT_S", "60"))
-    ok, res = _call_service(node, Empty, f"{RTABMAP_NS}/{srv}", Empty.Request(), timeout_s=mode_timeout_s)
-    return (ok, srv if ok else f"{res} after {mode_timeout_s:.0f}s")
+    timeout_s = float(os.environ.get("MAPPING_SET_MODE_TIMEOUT_S", "60"))
+    if mode == "mapping":
+        ok, res = _apply_memory_params(node, mode, timeout_s)
+        if not ok:
+            return False, res
+    ok, res = _call_service(node, Empty, f"{RTABMAP_NS}/{srv}", Empty.Request(), timeout_s=timeout_s)
+    if not ok:
+        return False, f"{res} after {timeout_s:.0f}s"
+    # set_mode_* does not record the mode in the parameters that load_database and backup
+    # reinitialize RTAB-Map from; update_parameters does.
+    ok, res = _call_service(node, Empty, f"{RTABMAP_NS}/update_parameters", Empty.Request(), timeout_s=timeout_s)
+    if not ok:
+        log.error("rtabmap is in %s mode but update_parameters failed (%s)", mode, res)
+        return True, f"{srv}; update_parameters failed ({res}): a later load_database or backup can undo the switch"
+    return True, srv
 
 
 @_slam_command
@@ -1769,6 +1903,7 @@ def relocalize_impl() -> dict:
 
 
 @_slam_command
+@_rtabmap_command
 def switch_mode_impl(mode: str) -> dict:
     """Flip the running engine between mapping and localization on the map it
     already has — no map load, no restart. Returns {ok, detail}.
@@ -1823,6 +1958,7 @@ def switch_mode_impl(mode: str) -> dict:
 
 # ── reset_map ─────────────────────────────────────────────────────────────────
 @_slam_command
+@_rtabmap_command
 def reset_map_impl() -> dict:
     """Wipe the running rtabmap's map (working memory + live database) and
     restart SLAM from scratch — for when mapping has diverged and you want a
@@ -2075,6 +2211,7 @@ def _save_map_via_engine(map_id: str, map_dir: str, algo: str, note: str = "") -
             shutil.rmtree(staging_dir, ignore_errors=True)
 
 
+@_rtabmap_command
 def save_map_impl(map_id: str, note: str = "") -> dict:
     """Snapshot the current SLAM map under {MAPS_DIR}/<map_id>/.
 
@@ -2093,6 +2230,10 @@ def save_map_impl(map_id: str, note: str = "") -> dict:
             # Engine-owned snapshot: same directory layout, same preview and
             # metadata, only the graph file(s) differ (see engines.py).
             return _save_map_via_engine(map_id, map_dir, algo, note)
+        if _engine_db_unknown:
+            return {"ok": False, "map_id": map_id, "artifact_path": "",
+                    "detail": "which database RTAB-Map has open is unknown since a load that did not "
+                              "complete; load a map before saving"}
 
         if os.path.isfile(db_path):
             db_ok, db_detail = _sqlite_quick_check(db_path)

@@ -74,11 +74,13 @@ class RtabmapEntryIsolationTest(_RtabmapOnly, unittest.TestCase):
                 patch.object(map_ops, "_get_node", return_value=object()),
                 patch.object(map_ops.lifecycle, "current", return_value={
                     "map_id": "lab", "mode": "localization"}),
+                patch.object(map_ops, "_apply_memory_params", return_value=(True, "")),
                 patch.object(map_ops, "_call_service", return_value=(True, "ok")) as switch,
                 patch.object(map_ops.lifecycle, "set_mode") as publish,
             ):
                 self.assertTrue(map_ops.switch_mode_impl(mode)["ok"])
-                self.assertEqual(switch.call_args.args[2], f"{map_ops.RTABMAP_NS}/set_mode_{mode}")
+                self.assertIn(f"{map_ops.RTABMAP_NS}/set_mode_{mode}",
+                              [call.args[2] for call in switch.call_args_list])
                 publish.assert_called_once_with(mode)
 
     def test_ui_does_not_read_or_restart_initial_localization(self):

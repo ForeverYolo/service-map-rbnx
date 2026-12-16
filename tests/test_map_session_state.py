@@ -36,14 +36,15 @@ class ActiveDatabaseRecordTest(unittest.TestCase):
         self.saved_db = _touch(os.path.join(self.tmp.name, "target", "rtabmap.db"))
         self.runtime_db = _touch(os.path.join(self.tmp.name, "runtime", "target-1.db"))
 
-    def _load(self, publish=(True, "published"), verify=(True, "verified")):
+    def _load(self, publish=(True, "published"), verify=(True, "verified"), database=(True, "ok")):
         with (
             patch.object(map_ops, "MAPS_DIR", self.tmp.name),
             patch.object(map_ops, "_sqlite_quick_check", return_value=(True, "ok")),
             patch.object(map_ops, "_get_node", return_value=object()),
             patch.object(map_ops, "_runtime_db_copy", return_value=self.runtime_db),
             patch.object(map_ops, "_set_mode", return_value=(True, "ok")),
-            patch.object(map_ops, "_load_database", return_value=(True, "ok")),
+            patch.object(map_ops, "_apply_memory_params", return_value=(True, "")),
+            patch.object(map_ops, "_load_database", return_value=database),
             patch.object(map_ops.lifecycle, "set_mode"),
             patch.object(map_ops.lifecycle, "set_state"),
             patch.object(map_ops, "_publish_full_map", return_value=publish),
@@ -89,6 +90,15 @@ class ActiveDatabaseRecordTest(unittest.TestCase):
 
         self.assertTrue(out["ok"], out)
         self.assertEqual(seen["live_db"], self.runtime_db)
+
+    def test_a_load_that_did_not_answer_blocks_saving_until_a_load_succeeds(self):
+        self.assertFalse(self._load(database=(False, "timed out"))["ok"])
+        with patch.object(map_ops, "MAPS_DIR", os.path.join(self.tmp.name, "maps")):
+            out = map_ops.save_map_impl("second")
+        self.assertFalse(out["ok"])
+        self.assertIn("unknown", out["detail"])
+        self.assertTrue(self._load()["ok"])
+        self.assertFalse(map_ops._engine_db_unknown)
 
     def test_save_reports_the_paths_it_tried_when_nothing_is_live(self):
         map_ops.set_active_db("/gone/mapping-1.db")
