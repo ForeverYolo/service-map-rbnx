@@ -29,6 +29,26 @@ def bounds_of(value):
 def fingerprint(source):
     return {name: hashlib.sha256((source/name).read_bytes()).hexdigest() for name in GRAPH_FILES}
 
+def excluded_ray(manifest):
+    """Match the native editor: rays crossing cleared space carry no evidence."""
+    from .region_geometry import contains, segments_intersect, distance_to_segment
+    x0,y0,x1,y1 = bounds_of(manifest['bounds'])
+    polygon = polygon_of(manifest['polygon']) if manifest.get('polygon') else [
+        [x0,y0], [x1,y0], [x1,y1], [x0,y1]]
+    margin = float(manifest['margin_m'])
+    edges = list(zip(polygon, polygon[1:]+polygon[:1]))
+    def intersects(ox, oy, ex, ey):
+        a,b = [ox,oy],[ex,ey]
+        if contains(polygon,a,margin) or contains(polygon,b,margin):
+            return True
+        if a == b:
+            return False
+        return any(segments_intersect(a,b,c,d) or
+                   min(distance_to_segment(c,a,b), distance_to_segment(d,a,b)) <= margin
+                   for c,d in edges)
+    return intersects
+
+
 def retained_start(directory, pose, grid):
     """Return a reason if a local rebuild is being initialized in retired space."""
     path = Path(directory)/'local-update.json'

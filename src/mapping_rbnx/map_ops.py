@@ -1096,6 +1096,11 @@ class _LocalizationBackend:
         if self.grid is None or self.tracking_grid is None:
             raise RuntimeError("saved occupancy grid unavailable")
         if self.target_mode == "mapping":
+            from .slam_regions import pending_update, excluded_ray
+            preparation = pending_update(self.map_dir)
+            if preparation:
+                for grid in (self.grid, self.tracking_grid):
+                    grid.excluded_ray = excluded_ray(preparation)
             from collections import OrderedDict, deque
             import tf2_ros
             from rclpy.duration import Duration

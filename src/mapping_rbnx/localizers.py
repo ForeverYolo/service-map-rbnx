@@ -404,9 +404,12 @@ def scan_fit_of(grid, msg, pose, sensor_xy=None) -> tuple[float, str]:
         angle += msg.angle_increment
         if not (msg.range_min < r < msg.range_max) or r != r:
             continue
-        valid += 1
         ex = lx + r * math.cos(yaw + a)
         ey = ly + r * math.sin(yaw + a)
+        excluded = getattr(grid, "excluded_ray", None)
+        if excluded is not None and excluded(lx, ly, ex, ey):
+            continue
+        valid += 1
         if grid.occupied_near(ex, ey, SCAN_FIT_TOLERANCE_CELLS):
             hits += 1
             total += 1
@@ -422,7 +425,9 @@ def scan_fit_of(grid, msg, pose, sensor_xy=None) -> tuple[float, str]:
     # scores them 70% while the overlay shows the scan nowhere near the walls.
     # Below this share of the scan, the reading is not a verdict about the pose,
     # it is a verdict about how little of the scan was scored at all.
-    if total < SCAN_FIT_MIN_SCORED * valid:
+    # A cleared region may legitimately remove most of the scan, but a few
+    # accidental wall hits must never suffice to initialize the saved graph.
+    if (getattr(grid, "excluded_ray", None) is not None and total < 30) or total < SCAN_FIT_MIN_SCORED * valid:
         return -1.0, (f"only {total} of {valid} beams ended on mapped ground "
                       f"({total / max(1, valid):.0%}); too little of the scan is "
                       "over the map to judge the pose")
