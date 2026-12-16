@@ -189,6 +189,46 @@ class WorkerTests(unittest.TestCase):
             time.sleep(.01)
         self.fail("checkpoint worker did not complete")
 
+    def test_auto_save_off_keeps_manual_save_and_guard(self):
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "mapping_rbnx.slam_checkpoints.inspect_graph", side_effect=fake_inspect):
+            manager = MappingSession(tmp, fake_capture, threading.RLock(),
+                                     auto_save=False, area_m2=1, min_interval_s=0,
+                                     max_interval_s=1)
+            try:
+                state = manager.begin()
+                self.assertFalse(state["checkpoint_auto_save"])
+                self.assertFalse(manager.request("session_start")["ok"])
+                # Exercise both trigger conditions under the real worker.
+                for seconds, cells in [(0, 2), (5, 3)]:
+                    with manager.operation_lock:
+                        manager._last_saved = time.monotonic() - seconds
+                        manager.observe(grid([0]*cells, cells))
+                    self.wait(lambda: manager.status()["known_area_m2"] == cells)
+                    self.assertEqual(manager.status()["state"], "mapping")
+                    self.assertEqual(manager.store.list(), [])
+                self.assertTrue(manager.request()["ok"])
+                self.wait(lambda: manager.status()["last_checkpoint"] is not None)
+                self.assertEqual(manager.status()["last_checkpoint"]["reason"], "manual")
+                manager.guard = lambda: "mapping jump"
+                manager.observe(grid([0], 1))
+                self.wait(lambda: manager.status()["state"] == "suspect")
+                self.assertEqual(len(manager.store.list()), 1)
+            finally:
+                manager.close()
+
+    def test_auto_save_defaults_to_enabled_on_resume(self):
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "mapping_rbnx.slam_checkpoints.inspect_graph", side_effect=fake_inspect):
+            manager = MappingSession(tmp, fake_capture, threading.RLock())
+            try:
+                self.assertTrue(manager.begin()["checkpoint_auto_save"])
+                self.assertTrue(manager.request("session_start")["ok"])
+                self.wait(lambda: manager.status()["last_checkpoint"] is not None)
+                self.assertEqual(manager.status()["last_checkpoint"]["reason"], "session_start")
+            finally:
+                manager.close()
+
     def test_coverage_does_not_block_guard_state_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             manager = MappingSession(tmp, fake_capture, threading.RLock())

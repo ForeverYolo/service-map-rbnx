@@ -712,6 +712,10 @@ def init(cfg: dict):
         if not isinstance(height_guard, bool):
             return Err("scan_height_guard_enabled must be a boolean")
         resolved["scan_height_guard_enabled"] = str(height_guard).lower()
+        auto_save = cfg.get("checkpoint_auto_save", True)
+        if not isinstance(auto_save, bool):
+            return Err("checkpoint_auto_save must be a boolean")
+        os.environ["MAPPING_CHECKPOINT_AUTO_SAVE"] = str(auto_save).lower()
         for key, default in (("checkpoint_area_m2",30.), ("checkpoint_min_interval_s",25.),
                              ("checkpoint_max_interval_s",60.), ("checkpoint_keep",15)):
             try:

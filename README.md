@@ -126,6 +126,8 @@ service:
       localizer: amcl
       localizer_particles: {min: 500, max: 2000}
       map_mode: mapping
+      # For large maps, set to false and save checkpoints manually while stationary.
+      checkpoint_auto_save: true
       checkpoint_area_m2: 30
       checkpoint_min_interval_s: 25
       checkpoint_max_interval_s: 60
@@ -207,6 +209,17 @@ continues that snapshot after verified localization. This runtime snapshot is
 not a named map; use **Save** to retain a deployable version across restarts.
 
 ### Recover from a checkpoint
+
+> **For large maps, we recommend disabling automatic checkpoints** (`checkpoint_auto_save: false`).
+> slam_toolbox holds a lock while serializing the full pose graph. As the graph grows,
+> this can delay scan matching and pose updates. After mapping each area, stop the robot,
+> click **Save checkpoint now**, and wait for confirmation before moving on.
+> An interruption can cost you any progress since the last successful save.
+
+Set `checkpoint_auto_save: false` in the mapping config to disable automatic
+checkpoints on resume, area growth and periodic saves. **Save checkpoint now**,
+named map saves, restore and SLAM monitoring remain available. Switching to
+localization still saves the current graph. Automatic saving defaults to enabled.
 
 Automatic checkpoints trigger at 30 m² of newly known coverage, no more often
 than every 25 s, with a 60 s periodic fallback when revisiting known space.

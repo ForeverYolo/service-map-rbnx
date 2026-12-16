@@ -812,18 +812,25 @@ function renderCheckpointState(session) {
     if (el) el.hidden = !supported;
   }
   if (!supported) return;
+  const autoSave = session.checkpoint_auto_save !== false;
+  const manualPolicy = "Auto-save off. Use Save checkpoint now to create a recovery point.";
   if (MI?.checkpoint_restore?.preview) {
     const waiting = MI.checkpoint_restore.state === "waiting_for_position";
     document.getElementById("checkpoint-status").textContent = waiting ? "Checkpoint restore: waiting for placement confirmation" : "Checkpoint restore: localizing";
-    document.getElementById("checkpoint-policy").textContent = "Mapping and automatic checkpoints resume after localization verification succeeds.";
+    document.getElementById("checkpoint-policy").textContent = autoSave
+      ? "Mapping and automatic checkpoints resume after localization verification succeeds."
+      : "Mapping resumes after localization verification. " + manualPolicy;
     return;
   }
   const last = session.last_checkpoint;
   const text = session.error ? "Checkpoint error: " + session.error
     : session.state === "saving" ? "Saving checkpoint · mapping continues"
+    : !autoSave ? "Auto-save off" + (last ? " · last checkpoint " + new Date(last.created_at * 1000).toLocaleTimeString() : "")
     : `${(session.new_area_m2 || 0).toFixed(1)} / ${session.area_threshold_m2} m² new · ${last ? "checkpoint " + new Date(last.created_at * 1000).toLocaleTimeString() : "no checkpoint yet"}`;
   document.getElementById("checkpoint-status").textContent = text;
-  document.getElementById("checkpoint-policy").textContent = `Auto-save after ${session.area_threshold_m2} m² newly known area, at least ${session.min_interval_s}s between saves. Saving does not pause mapping.`;
+  document.getElementById("checkpoint-policy").textContent = autoSave
+    ? `Auto-save after ${session.area_threshold_m2} m² newly known area, at least ${session.min_interval_s}s between saves.`
+    : manualPolicy;
 }
 
 async function mappingPost(path, body) {
@@ -840,7 +847,7 @@ async function doContinueMapping(mapId) {
 
 async function doNewMapping() {
   if (!(await askConfirm("Start a new mapping session?", "The live graph is replaced. Saved maps and checkpoints are kept.", {danger: true, yes: "New session"}))) return;
-  await runExclusive("Starting mapping", "Starting from an empty graph with automatic checkpoints.",
+  await runExclusive("Starting mapping", "Starting from an empty graph.",
     () => mappingPost("/api/mapping/start", {}));
 }
 

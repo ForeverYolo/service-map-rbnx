@@ -271,6 +271,7 @@ def _slam_session():
             _SLAM_SESSION = MappingSession(
                 os.environ.get("MAPPING_CHECKPOINT_DIR", str(Path(MAPS_DIR).parent/"slam-checkpoints")),
                 capture, _SLAM_OPERATION,
+                auto_save=os.environ.get("MAPPING_CHECKPOINT_AUTO_SAVE", "true").lower() == "true",
                 area_m2=float(os.environ.get("MAPPING_CHECKPOINT_AREA_M2", "30")),
                 min_interval_s=float(os.environ.get("MAPPING_CHECKPOINT_MIN_INTERVAL_S", "25")),
                 keep=int(os.environ.get("MAPPING_CHECKPOINT_KEEP", "15")),
@@ -544,7 +545,7 @@ def start_mapping_impl(base_map_id="", has_initial_pose=False, x=0., y=0., theta
                 return {"ok": False, "detail": detail}
             lifecycle.set_state("", "mapping", bump=True)
             session.begin(metadata={"generation": lifecycle.current()["generation"]})
-        return {"ok": True, "detail": "new mapping session started; area checkpoints enabled"}
+        return {"ok": True, "detail": "new mapping session started"}
     except Exception as exc:
         if prepared_restore is not None and _SLAM_REENTRY is prepared_restore:
             _SLAM_REENTRY = previous_target
@@ -1284,8 +1285,6 @@ class _LocalizationBackend:
                     "reference_nodes": self.graph_info.get("reference_nodes", {}) if self.graph_info else {},
                     "guard_anchor": self.guard_anchor,
                     "local_update": _local_update_provenance(self.map_dir)})
-                # Every continued session starts with a verifiable checkpoint,
-                # even when the robot remains within the old known area.
                 _slam_session().request("session_start")
                 verified += f"; {graph['nodes']} nodes, old graph retained"
         return ok, f"{detail}; {verified}"

@@ -252,10 +252,11 @@ class Coverage:
 class MappingSession:
     """One worker, one in-flight checkpoint, explicit lifecycle boundaries."""
     def __init__(self, root, capture, operation_lock, *, area_m2=30., min_interval_s=25., keep=15,
-                 guard=None, on_suspect=None, max_interval_s=60.):
+                 guard=None, on_suspect=None, max_interval_s=60., auto_save=True):
         if (not math.isfinite(area_m2) or area_m2 <= 0 or not math.isfinite(min_interval_s) or min_interval_s < 0
                 or keep < 1 or int(keep) != keep or not math.isfinite(max_interval_s) or max_interval_s < min_interval_s):
             raise ValueError("invalid checkpoint policy")
+        self.auto_save = auto_save
         self.store = CheckpointStore(root)
         self.capture, self.operation_lock = capture, operation_lock
         self.area_m2, self.min_interval_s, self.keep = area_m2, min_interval_s, keep
@@ -295,7 +296,8 @@ class MappingSession:
 
     def status(self):
         with self._lock:
-            return {**self._state, "area_threshold_m2": self.area_m2, "min_interval_s": self.min_interval_s}
+            return {**self._state, "checkpoint_auto_save": self.auto_save,
+                    "area_threshold_m2": self.area_m2, "min_interval_s": self.min_interval_s}
 
     def observe(self, grid):
         with self._lock:
@@ -305,6 +307,8 @@ class MappingSession:
 
     def request(self, reason="manual"):
         with self._lock:
+            if reason == "session_start" and not self.auto_save:
+                return {"ok": False, "detail": "automatic checkpoints disabled"}
             if self._state["state"] != "mapping" or self._request:
                 return {"ok": False, "detail": "mapping is inactive or a checkpoint is already pending"}
             self._request = reason
@@ -347,10 +351,13 @@ class MappingSession:
                             self._state["known_area_m2"] = observed
                         area = self._state["known_area_m2"]
                         self._state["new_area_m2"] = max(0., area-self._baseline_area)
-                        due = self._state["new_area_m2"] >= self.area_m2 and time.monotonic()-self._last_saved >= self.min_interval_s
-                        elapsed = time.monotonic()-self._last_saved
-                        reason = self._request or ("area_growth" if due else
-                            "periodic" if elapsed >= self.max_interval_s and self._coverage.cells else None)
+                        reason = self._request
+                        if not reason and self.auto_save:
+                            elapsed = time.monotonic() - self._last_saved
+                            if self._state["new_area_m2"] >= self.area_m2 and elapsed >= self.min_interval_s:
+                                reason = "area_growth"
+                            elif elapsed >= self.max_interval_s and self._coverage.cells:
+                                reason = "periodic"
                         if not reason:
                             continue
                         self._request = None

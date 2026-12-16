@@ -287,6 +287,15 @@ properties:
       Optional saved map to continue when map_mode is mapping. slam_toolbox only.
       Initial localization is verified before mapping starts. Empty starts a new graph.
 
+  checkpoint_auto_save:
+    type: boolean
+    x-group: slam_toolbox
+    default: true
+    description: >-
+      Create checkpoints on resume, area growth and periodic saves. For large maps,
+      we recommend setting this to false and saving manually while stationary
+      to reduce delays in scan matching and pose updates during serialization.
+
   checkpoint_area_m2:
     type: number
     x-group: slam_toolbox

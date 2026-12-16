@@ -114,6 +114,8 @@ service:
       localizer: amcl
       localizer_particles: {min: 500, max: 2000}
       map_mode: mapping
+      # 大地图建图建议设为 false，停稳后手动保存检查点。
+      checkpoint_auto_save: true
       checkpoint_area_m2: 30
       checkpoint_min_interval_s: 25
       checkpoint_max_interval_s: 60
@@ -186,6 +188,14 @@ mapping_base_map_id: office-v1
 切回建图时经验证后从该快照继续。运行快照不是正式地图，需 **Save** 才能作为后续部署版本保存。
 
 ### 从检查点恢复
+
+> **大地图建图建议关闭自动保存**（`checkpoint_auto_save: false`）。保存完整位姿图时，
+> slam_toolbox 需要持锁，地图越大，激光匹配和位姿更新可能等待越久。
+> 每完成一个区域，建议停稳机器人，点击 **Save checkpoint now**，确认保存成功后再继续。
+> 若建图中断，上次成功保存后的进度可能丢失。
+
+自动保存默认开启。在 mapping 的 config 中设置 `checkpoint_auto_save: false` 可关闭续建开始时、面积增长和定时触发的自动检查点。
+仍可点击 **Save checkpoint now** 手动保存检查点，正式地图保存、历史恢复和 SLAM 保护仍然可用。主动切换到定位模式时仍会保存当前地图图谱。
 
 默认新增已知覆盖达到 30 m² 且距上次保存完成至少 25 秒时触发检查点。在已知区域巡检时，满 60 秒
 仍会保存。每个会话保留最近 15 份完整图快照，历史会话不会自动清除，需按完整图及扫描数据大小规划磁盘。
