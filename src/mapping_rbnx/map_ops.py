@@ -900,18 +900,47 @@ def _runtime_db_copy(saved_db: str, map_id: str) -> str:
     """
     os.makedirs(RUNTIME_DB_DIR, exist_ok=True)
     safe_id = _sanitize_map_id(map_id)
-    for old in glob.glob(os.path.join(RUNTIME_DB_DIR, f"{safe_id}-*.db")):
+    stamp = int(time.time() * 1000)
+    while True:
+        runtime_db = os.path.join(RUNTIME_DB_DIR, f"{safe_id}-{stamp}.db")
         try:
-            os.remove(old)
-        except OSError:
-            pass
-    runtime_db = os.path.join(RUNTIME_DB_DIR, f"{safe_id}-{int(time.time() * 1000)}.db")
-    shutil.copy2(saved_db, runtime_db)
-    db_ok, db_detail = _sqlite_quick_check(runtime_db)
-    if not db_ok:
-        raise RuntimeError(f"runtime db copy failed integrity check: {db_detail}")
-    _drop_partial_optimized_map(runtime_db)
+            # A file of its own, also when two copies start in the same millisecond.
+            os.close(os.open(runtime_db, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            break
+        except FileExistsError:
+            stamp += 1
+    try:
+        shutil.copy2(saved_db, runtime_db)
+        db_ok, db_detail = _sqlite_quick_check(runtime_db)
+        if not db_ok:
+            raise RuntimeError(f"runtime db copy failed integrity check: {db_detail}")
+        _drop_partial_optimized_map(runtime_db)
+    except BaseException:
+        # RTAB-Map has not been asked to open it.
+        _remove_file(runtime_db)
+        raise
     return runtime_db
+
+
+def _remove_file(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError as e:
+        log.warning("could not remove runtime database %s: %s", path, e)
+
+
+def _remove_old_runtime_copies(map_id: str, keep: str) -> None:
+    """Remove the runtime copies of `map_id` other than `keep`, and RTAB-Map's backups of them.
+
+    Only for the moment RTAB-Map has acknowledged opening `keep`: until then it can have any
+    earlier copy open, and it saves the open database when it swaps.
+    """
+    safe_id = _sanitize_map_id(map_id)
+    for path in glob.glob(os.path.join(RUNTIME_DB_DIR, f"{safe_id}-*.db*")):
+        stem, _, stamp = os.path.basename(path).removesuffix(".back").removesuffix(".db").rpartition("-")
+        # The exact id: "office" must not take the copies of "office-annex".
+        if stem == safe_id and stamp.isdigit() and path != keep:
+            _remove_file(path)
 
 
 def _publish_full_map(node, timeout_s: float = 30.0) -> tuple[bool, str]:
@@ -1510,6 +1539,8 @@ def load_map_impl(map_id: str, mode: str = "localization",
         log.info("load_map[%s] stage=switch_mode target=localization", map_id)
         ok2, info2 = _set_mode(node, mode)
         if not ok2:
+            # RTAB-Map was never asked to open this copy.
+            _remove_file(runtime_db)
             return {"ok": False, "detail": f"failed to switch localization before load: {info2}"}
         # RTAB-Map is in localization from here on, whether or not the rest of
         # the load succeeds. Publish that before the database swap so a load
@@ -1518,6 +1549,7 @@ def load_map_impl(map_id: str, mode: str = "localization",
         ok2, info2 = _apply_memory_params(
             node, mode, float(os.environ.get("MAPPING_SET_MODE_TIMEOUT_S", "60")))
         if not ok2:
+            _remove_file(runtime_db)
             return {"ok": False, "detail": f"failed to set RTAB-Map's memory parameters before load: {info2}"}
 
         load_timeout_s = float(os.environ.get("MAPPING_LOAD_DATABASE_TIMEOUT_S", "180"))
@@ -1534,6 +1566,7 @@ def load_map_impl(map_id: str, mode: str = "localization",
         # here rather than in the callers, so a save_map issued after a web UI
         # load snapshots this database and not the pre-load one.
         set_active_db(runtime_db)
+        _remove_old_runtime_copies(map_id, keep=runtime_db)
 
         # The database load is the map-identity authority. Publish that
         # identity before waiting for occupancy so consumers can bind the
