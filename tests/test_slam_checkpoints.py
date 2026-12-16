@@ -36,6 +36,22 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(c.observe(grid([-1,0,100,-1],4,x=-1.)),2.)
         self.assertEqual(c.observe(grid([-1,0,100,0],4,x=-1.)),3.)
 
+    def test_coverage_tracks_newly_known_cells_and_geometry_changes(self):
+        c = Coverage()
+        msg = grid([0, -1, -1], 3)
+        self.assertEqual(c.observe(msg), 1.)
+        msg.data[:] = [100, 0, -1]
+        self.assertEqual(c.observe(msg), 2.)
+        msg.data[:] = [-1, 0, -1]
+        self.assertEqual(c.observe(msg), 2.)
+        msg.info.origin.position.x = 1.
+        self.assertEqual(c.observe(msg), 3.)
+        msg.info.origin.orientation.w = 0.
+        msg.info.origin.orientation.z = 1.
+        self.assertEqual(c.observe(msg), 4.)
+        self.assertEqual(c.cells, {(0, 0), (1, 0), (2, 0), (-1, -1)})
+        self.assertEqual(c.observe(grid([-1, -1, -1, 0], 4)), 5.)
+
     def test_only_known_cells_count_and_frame_changes_are_rejected(self):
         c=Coverage()
         self.assertEqual(c.observe(grid([-1,0,-1,100],2,resolution=.5)),.5)
@@ -172,6 +188,27 @@ class WorkerTests(unittest.TestCase):
             if condition():return
             time.sleep(.01)
         self.fail("checkpoint worker did not complete")
+
+    def test_coverage_does_not_block_guard_state_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = MappingSession(tmp, fake_capture, threading.RLock())
+            entered, release = threading.Event(), threading.Event()
+            def slow(grid):
+                entered.set()
+                release.wait(3)
+                return 1.
+            try:
+                manager.begin()
+                manager._coverage.observe = slow
+                manager.observe(grid([0], 1))
+                self.assertTrue(entered.wait(2))
+                acquired = manager._lock.acquire(timeout=.5)
+                if acquired:
+                    manager._lock.release()
+                self.assertTrue(acquired)
+            finally:
+                release.set()
+                manager.close()
 
     def test_area_trigger_returns_control_while_capture_runs_and_bounds_history(self):
         with tempfile.TemporaryDirectory() as tmp, patch("mapping_rbnx.slam_checkpoints.inspect_graph",side_effect=fake_inspect):

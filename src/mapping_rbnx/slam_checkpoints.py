@@ -213,6 +213,8 @@ class Coverage:
     """
     def __init__(self):
         self.cells = set()
+        self._geometry = None
+        self._last_known = None
         self.resolution = None
         self.frame = None
 
@@ -228,19 +230,28 @@ class Coverage:
             self.resolution, self.frame = res, msg.header.frame_id
         if not math.isclose(res, self.resolution, rel_tol=1e-6) or msg.header.frame_id != self.frame:
             raise ValueError("map resolution/frame changed; start another session")
-        known = np.flatnonzero(np.asarray(msg.data) >= 0)
+        # Cells already projected from the same grid remain in the world
+        # set even if their occupancy changes. Reproject on any geometry change.
+        geometry = (info.width, info.height, res, info.origin.position.x,
+                    info.origin.position.y, yaw)
+        mask = np.asarray(msg.data).ravel() >= 0
+        if geometry == self._geometry:
+            known = np.flatnonzero(mask & ~self._last_known)
+        else:
+            known = np.flatnonzero(mask)
         x, y = (known % info.width + .5)*res, (known // info.width + .5)*res
         wx = info.origin.position.x + math.cos(yaw)*x-math.sin(yaw)*y
         wy = info.origin.position.y + math.sin(yaw)*x+math.cos(yaw)*y
         # World lattice tolerates whole-cell origin shifts from map expansion.
         ix, iy = np.floor(wx/res+1e-7).astype(np.int64), np.floor(wy/res+1e-7).astype(np.int64)
         self.cells.update(zip(ix.tolist(), iy.tolist()))
+        self._geometry, self._last_known = geometry, mask
         return len(self.cells)*res*res
 
 
 class MappingSession:
     """One worker, one in-flight checkpoint, explicit lifecycle boundaries."""
-    def __init__(self, root, capture, operation_lock, *, area_m2=20., min_interval_s=15., keep=20,
+    def __init__(self, root, capture, operation_lock, *, area_m2=30., min_interval_s=25., keep=15,
                  guard=None, on_suspect=None, max_interval_s=60.):
         if (not math.isfinite(area_m2) or area_m2 <= 0 or not math.isfinite(min_interval_s) or min_interval_s < 0
                 or keep < 1 or int(keep) != keep or not math.isfinite(max_interval_s) or max_interval_s < min_interval_s):
@@ -328,8 +339,12 @@ class MappingSession:
                             if reason:
                                 raise MappingDiverged(reason)
                         grid, self._latest_grid = self._latest_grid, None
-                        if grid is not None:
-                            self._state["known_area_m2"] = self._coverage.observe(grid)
+                    # operation_lock keeps the session stable. Let pose callbacks
+                    # acquire the state lock while projecting large grids.
+                    observed = self._coverage.observe(grid) if grid is not None else None
+                    with self._lock:
+                        if observed is not None:
+                            self._state["known_area_m2"] = observed
                         area = self._state["known_area_m2"]
                         self._state["new_area_m2"] = max(0., area-self._baseline_area)
                         due = self._state["new_area_m2"] >= self.area_m2 and time.monotonic()-self._last_saved >= self.min_interval_s

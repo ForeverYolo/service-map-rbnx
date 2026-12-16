@@ -290,14 +290,14 @@ properties:
   checkpoint_area_m2:
     type: number
     x-group: slam_toolbox
-    default: 20
+    default: 30
     exclusiveMinimum: 0
     description: Newly known area in square metres between automatic graph checkpoints.
 
   checkpoint_min_interval_s:
     type: number
     x-group: slam_toolbox
-    default: 15
+    default: 25
     minimum: 1
     description: Minimum wall-clock seconds between automatic checkpoints.
 
@@ -311,7 +311,7 @@ properties:
   checkpoint_keep:
     type: integer
     x-group: slam_toolbox
-    default: 20
+    default: 15
     minimum: 1
     description: Number of rolling checkpoints kept per mapping session.
 

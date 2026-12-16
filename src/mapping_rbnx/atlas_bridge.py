@@ -712,8 +712,8 @@ def init(cfg: dict):
         if not isinstance(height_guard, bool):
             return Err("scan_height_guard_enabled must be a boolean")
         resolved["scan_height_guard_enabled"] = str(height_guard).lower()
-        for key, default in (("checkpoint_area_m2",20.), ("checkpoint_min_interval_s",15.),
-                             ("checkpoint_max_interval_s",60.), ("checkpoint_keep",20)):
+        for key, default in (("checkpoint_area_m2",30.), ("checkpoint_min_interval_s",25.),
+                             ("checkpoint_max_interval_s",60.), ("checkpoint_keep",15)):
             try:
                 value = float(cfg.get(key, default))
                 if not math.isfinite(value) or value <= 0 or (key == "checkpoint_keep" and not value.is_integer()):

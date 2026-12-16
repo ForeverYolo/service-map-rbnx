@@ -114,10 +114,10 @@ service:
       localizer: amcl
       localizer_particles: {min: 500, max: 2000}
       map_mode: mapping
-      checkpoint_area_m2: 20
-      checkpoint_min_interval_s: 15
+      checkpoint_area_m2: 30
+      checkpoint_min_interval_s: 25
       checkpoint_max_interval_s: 60
-      checkpoint_keep: 20
+      checkpoint_keep: 15
 ```
 
 `localizer: amcl` 支持无初始位姿的初始化，并提供粒子滤波回退；也可使用已安装的 `beluga`。
@@ -187,8 +187,8 @@ mapping_base_map_id: office-v1
 
 ### 从检查点恢复
 
-默认新增已知覆盖达到 20 m² 触发检查点，最短间隔 15 秒；重复巡检已知区域时，最长 60 秒
-仍会保存。每个会话保留最近 20 份完整图快照，历史会话不会自动清除，需按完整图及扫描数据大小规划磁盘。
+默认新增已知覆盖达到 30 m² 且距上次保存完成至少 25 秒时触发检查点。在已知区域巡检时，满 60 秒
+仍会保存。每个会话保留最近 15 份完整图快照，历史会话不会自动清除，需按完整图及扫描数据大小规划磁盘。
 
 1. 打开 **Checkpoints**，选择当前会话、恢复来源会话或 **All history**，核对地图/会话及缩略图。
 2. 点击 **Restore**，未保存的当前进度将被替换；首先验证文件、哈希、坐标系兼容及冷加载。

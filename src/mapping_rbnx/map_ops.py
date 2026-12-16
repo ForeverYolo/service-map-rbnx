@@ -271,9 +271,9 @@ def _slam_session():
             _SLAM_SESSION = MappingSession(
                 os.environ.get("MAPPING_CHECKPOINT_DIR", str(Path(MAPS_DIR).parent/"slam-checkpoints")),
                 capture, _SLAM_OPERATION,
-                area_m2=float(os.environ.get("MAPPING_CHECKPOINT_AREA_M2", "20")),
-                min_interval_s=float(os.environ.get("MAPPING_CHECKPOINT_MIN_INTERVAL_S", "15")),
-                keep=int(os.environ.get("MAPPING_CHECKPOINT_KEEP", "20")),
+                area_m2=float(os.environ.get("MAPPING_CHECKPOINT_AREA_M2", "30")),
+                min_interval_s=float(os.environ.get("MAPPING_CHECKPOINT_MIN_INTERVAL_S", "25")),
+                keep=int(os.environ.get("MAPPING_CHECKPOINT_KEEP", "15")),
                 max_interval_s=float(os.environ.get("MAPPING_CHECKPOINT_MAX_INTERVAL_S", "60")))
         if _SLAM_SUBSCRIPTION is None and _get_node() is not None:
             from nav_msgs.msg import OccupancyGrid

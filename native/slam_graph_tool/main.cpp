@@ -8,6 +8,7 @@
 #include <memory>
 #include <queue>
 #include <set>
+#include <vector>
 #include <cmath>
 #include <stdexcept>
 #include <sys/resource.h>
@@ -67,11 +68,16 @@ int main(int argc, char **argv) {
     std::ofstream pgm(out+"/occupancy.pgm",std::ios::binary);
     pgm << "P5\n" << grid->GetWidth() << ' ' << grid->GetHeight() << "\n255\n";
     size_t known=0;
-    for(int y=grid->GetHeight()-1;y>=0;--y) for(int x=0;x<grid->GetWidth();++x) {
-      auto value=grid->GetValue(karto::Vector2<kt_int32s>(x,y));
-      unsigned char pixel=value==karto::GridStates_Occupied?0:value==karto::GridStates_Free?254:205;
-      if(value!=karto::GridStates_Unknown) ++known;
-      pgm.write(reinterpret_cast<const char *>(&pixel),1);
+    const int width = grid->GetWidth();
+    std::vector<unsigned char> row(width);
+    for (int y = grid->GetHeight()-1; y >= 0; --y) {
+      for (int x = 0; x < width; ++x) {
+        const auto value = grid->GetValue(karto::Vector2<kt_int32s>(x, y));
+        row[x] = value == karto::GridStates_Occupied ? 0 :
+                 value == karto::GridStates_Free ? 254 : 205;
+        if (value != karto::GridStates_Unknown) ++known;
+      }
+      pgm.write(reinterpret_cast<const char *>(row.data()), width);
     }
     const auto offset=grid->GetCoordinateConverter()->GetOffset();
     std::ofstream yaml(out+"/occupancy.yaml");

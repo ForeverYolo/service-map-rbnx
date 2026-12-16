@@ -126,10 +126,10 @@ service:
       localizer: amcl
       localizer_particles: {min: 500, max: 2000}
       map_mode: mapping
-      checkpoint_area_m2: 20
-      checkpoint_min_interval_s: 15
+      checkpoint_area_m2: 30
+      checkpoint_min_interval_s: 25
       checkpoint_max_interval_s: 60
-      checkpoint_keep: 20
+      checkpoint_keep: 15
 ```
 
 `localizer: amcl` enables pose-free initialization with a particle-filter
@@ -208,9 +208,9 @@ not a named map; use **Save** to retain a deployable version across restarts.
 
 ### Recover from a checkpoint
 
-Automatic checkpoints trigger at 20 m² of newly known coverage, no more often
-than every 15 s, with a 60 s periodic fallback when revisiting known space.
-Defaults retain 20 complete graph snapshots **per session**; older sessions
+Automatic checkpoints trigger at 30 m² of newly known coverage, no more often
+than every 25 s, with a 60 s periodic fallback when revisiting known space.
+Defaults retain 15 complete graph snapshots **per session**. Older sessions
 are not automatically deleted. Budget storage for full graphs and scan data.
 
 1. Open **Checkpoints**. Select the current session, restore-source session, or **All history**; confirm the map/session and thumbnail before restoring.
