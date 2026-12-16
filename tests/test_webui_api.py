@@ -10,7 +10,11 @@ lifecycle) says, rather than anything the page remembered.
 """
 from __future__ import annotations
 
+from array import array
+from io import BytesIO
 import json
+from types import SimpleNamespace as NS
+import urllib.error
 import re
 import threading
 import unittest
@@ -19,6 +23,15 @@ from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 from mapping_rbnx import webui
+
+
+def setUpModule():
+    # These HTTP fixtures provide their own grids and sensor bindings.
+    # Discovery or creating a live mapping session leaks ROS state across tests.
+    for stub in (patch.object(webui, "_ensure_subscriptions"),
+                 patch.object(webui.map_ops, "mapping_status_impl", return_value={"state": "idle"})):
+        stub.start()
+        unittest.addModuleCleanup(stub.stop)
 
 
 class WebUiApiTest(unittest.TestCase):
@@ -42,6 +55,34 @@ class WebUiApiTest(unittest.TestCase):
             method="POST" if data is not None else "GET")
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read() or b"{}")
+
+    def test_rtabmap_png_tracks_live_grids_without_checkpoint_preview(self):
+        from PIL import Image
+
+        latest = {"grid": None}
+        url = self.base + "/api/map.png"
+        with (patch.object(webui, "_latest", latest),
+              patch.object(webui.map_ops, "active_algo", return_value="rtabmap"),
+              patch.object(webui.map_ops, "checkpoint_restore_preview_grid") as preview):
+            with self.assertRaises(urllib.error.HTTPError) as missing:
+                urllib.request.urlopen(url, timeout=3)
+            self.assertEqual(missing.exception.code, 503)
+            missing.exception.close()
+            # ROS OccupancyGrid.data is signed int8. A second frame in the
+            # same session must update the image even if dimensions are fixed.
+            info = NS(width=2, height=2, resolution=.05,
+                      origin=NS(position=NS(x=-3., y=1.)))
+            for value, gray in [(100, 0), (50, 128), (0, 255)]:
+                latest["grid"] = NS(info=info, data=array("b", [-1, 0, value, 100]))
+                with urllib.request.urlopen(url, timeout=3) as response:
+                    self.assertEqual(response.headers.get_content_type(), "image/png")
+                    with Image.open(BytesIO(response.read())) as image:
+                        self.assertEqual(image.size, (8, 8))
+                        self.assertEqual(image.getpixel((0, 0)), (gray,) * 3)
+                        self.assertEqual(image.getpixel((7, 0)), (0, 0, 0))
+                        self.assertEqual(image.getpixel((0, 7)), (128,) * 3)
+                        self.assertEqual(image.getpixel((7, 7)), (255,) * 3)
+            preview.assert_not_called()
 
     def test_save_passes_no_session_state_of_its_own(self):
         # A page that supplied its own live-database hint here is exactly how

@@ -481,21 +481,16 @@ def _grid_to_png(grid, pose=None) -> bytes:
     inversion tried here put free and unknown within twenty greys of each other
     and left only wall outlines -- one state gone, and the map no longer read as
     an occupancy grid at all."""
+    import numpy as np
     from PIL import Image, ImageDraw
     w, h = grid.info.width, grid.info.height
     res = grid.info.resolution
     ox, oy = grid.info.origin.position.x, grid.info.origin.position.y
-    data = grid.data
-    img = Image.new("RGB", (w, h), (128, 128, 128))
-    px = img.load()
-    for j in range(h):
-        row = j * w
-        for i in range(w):
-            v = data[row + i]
-            if v < 0:
-                continue  # unknown → grey
-            c = 255 - int(v * 255 / 100)  # 0→white(free), 100→black(occ)
-            px[i, h - 1 - j] = (c, c, c)  # flip Y so up = +y
+    # ROS uses array('b') and checkpoint previews use NumPy int8. Widen
+    # before multiplying by 255 and flip rows to put positive Y at the top.
+    cells = np.asarray(grid.data, dtype=np.int16).reshape(h, w)
+    gray = np.where(cells < 0, 128, 255 - cells * 255 // 100)
+    img = Image.fromarray(gray[::-1].astype(np.uint8)).convert("RGB")
     if pose is not None and res > 0:
         try:
             p = pose.pose.pose
