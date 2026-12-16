@@ -4,8 +4,10 @@
 A large loop correction may be correct. This guard withdraws mapping rather
 than automatically deciding which hypothesis is right or accepting a bad map.
 """
+import logging
 import math
 import os
+import time
 from collections import deque
 from .slam_motion import advance
 
@@ -28,6 +30,12 @@ class PoseJumpGuard:
         distance = math.hypot(pose[0]-expected[0],pose[1]-expected[1])
         yaw = abs(math.atan2(math.sin(pose[2]-expected[2]),math.cos(pose[2]-expected[2])))
         if distance > self.max_translation or yaw > self.max_yaw:
+            logging.getLogger(__name__).warning(
+                "SLAM guard evidence (x,y,yaw_rad) prev_stamp=%s stamp=%s "
+                "prev_pose=%s prev_odom=%s pose=%s odom=%s predicted=%s "
+                "distance_m=%.6f yaw_rad=%.6f",
+                previous[0], stamp, previous[1], previous[2], pose, odom,
+                expected, distance, yaw)
             return f"mapping correction exceeds review threshold ({distance:.2f} m, {math.degrees(yaw):.1f} deg)"
         return None
 
@@ -85,14 +93,16 @@ class RuntimeGuard:
         self.buffer = Buffer(cache_time=Duration(seconds=60))
         self.listener = TransformListener(self.buffer, node, spin_thread=False)
         self.session, self.ops = session, ops
-        self.latest = None
+        self.pending = deque()
+        self.pose_fault = None
         self.latest_scan = None
         self.session_id = None
         self.guard = PoseJumpGuard()
         self.odom_guard = self.new_odom_guard()
         self.odom_fault = None
-        self.odom_session_id = None
-        self.subscription = node.create_subscription(PoseWithCovarianceStamped, "/pose", self.observe, 20)
+        self.subscription = node.create_subscription(PoseWithCovarianceStamped, "/pose", self.observe, 100)
+        # Run in the ROS executor, independently of checkpoint serialization.
+        self.retry_timer = node.create_timer(.05, self.retry_pending)
         self.scan_subscription = node.create_subscription(LaserScan, ops._scan_topic,
             lambda msg: setattr(self,"latest_scan",msg), qos_profile_sensor_data)
         self.odom_subscription = node.create_subscription(Odometry,
@@ -104,19 +114,15 @@ class RuntimeGuard:
                              float(os.environ.get("MAPPING_MAX_ODOM_YAW_RATE","3")))
 
     def observe_odom(self,msg):
-        state = self.session.status()
-        if state["state"] not in {"mapping","saving"}:
-            self.odom_guard = self.new_odom_guard()
-            self.odom_fault = None
-            return
-        if state["session_id"] != self.odom_session_id:
-            self.odom_session_id = state["session_id"]
-            self.odom_guard = self.new_odom_guard()
-            self.odom_fault = None
-        p,q = msg.pose.pose.position,msg.pose.pose.orientation
-        pose=(p.x,p.y,math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
-        fault = self.odom_guard.update(msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9,pose)
-        self.odom_fault = self.odom_fault or fault
+        with self.session._lock:
+            if not self._active() or self.odom_fault:
+                return
+            p, q = msg.pose.pose.position, msg.pose.pose.orientation
+            pose = (p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)))
+            self.odom_fault = self.odom_guard.update(
+                msg.header.stamp.sec + msg.header.stamp.nanosec*1e-9, pose)
+            if self.odom_fault:
+                self.session._wake.set()
 
     def sensor_metadata(self):
         from rclpy.time import Time
@@ -130,28 +136,112 @@ class RuntimeGuard:
                 "range_min": scan.range_min, "range_max": scan.range_max,
                 "translation": [t.x,t.y,t.z], "rotation": [q.x,q.y,q.z,q.w]}
 
-    def observe(self, msg):
-        import time
-        self.latest = (time.time(), msg)
-
-    def __call__(self):
-        from rclpy.time import Time
-        from .slam_motion import tuple_from_transform
-        state = self.session.status()
-        if self.odom_fault and self.odom_session_id == state["session_id"]:
-            return self.odom_fault
-        if state["session_id"] != self.session_id:
-            self.session_id, self.guard = state["session_id"], PoseJumpGuard()
+    def _active(self):
+        # All monitor state is protected by the short session state lock.
+        # Never take operation_lock here: the writer holds it during disk I/O.
+        state = self.session._state
+        if state["state"] not in {"mapping", "saving"}:
+            return False
+        if self.session_id != state["session_id"]:
+            self.session_id = state["session_id"]
+            self.guard = PoseJumpGuard()
+            self.odom_guard = self.new_odom_guard()
+            self.pending.clear()
+            self._missed_tf = None
+            self._awaiting_fresh_tf = False
+            self.pose_fault = self.odom_fault = None
             anchor = self.session._metadata.get("guard_anchor")
             if anchor:
-                self.guard.update(anchor["stamp"],anchor["pose"],anchor["odom"])
-        if self.latest is None or self.latest[0] < state.get("started_at", 0):
-            return None
-        msg = self.latest[1]
-        stamp = Time.from_msg(msg.header.stamp)
-        if not self.buffer.can_transform(self.ops._odom_frame, self.ops._base_frame, stamp):
-            return None
-        odom = tuple_from_transform(self.buffer.lookup_transform(self.ops._odom_frame, self.ops._base_frame, stamp))
+                self.pose_fault = self.guard.update(anchor["stamp"], anchor["pose"], anchor["odom"])
+        return True
+
+    def observe(self, msg):
+        stamp = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
         p, q = msg.pose.pose.position, msg.pose.pose.orientation
-        pose = (p.x,p.y,math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
-        return self.guard.update(stamp.nanoseconds,pose,odom)
+        pose = (p.x, p.y, math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z)))
+        with self.session._lock:
+            if not self._active() or self.pose_fault:
+                return
+            self.pending.append((stamp, pose, time.monotonic()))
+            self._drain()
+
+    def _lookup(self, stamp):
+        from rclpy.time import Time
+        from tf2_ros import TransformException
+        from .slam_motion import tuple_from_transform
+        try:
+            tf = self.buffer.lookup_transform(self.ops._odom_frame, self.ops._base_frame,
+                                              Time(nanoseconds=stamp))
+        except TransformException:
+            return None
+        return tuple_from_transform(tf)
+
+    def _drain(self):
+        while self.pending and not self.pose_fault:
+            stamp, pose, received = self.pending[0]
+            previous = self.guard.previous
+            if previous and stamp <= previous[0]:
+                self.pending.popleft()
+                continue
+            odom = self._lookup(stamp)
+            if odom is None:
+                # Do not block the executor waiting for its own TF callbacks.
+                if len(self.pending) <= 100 and time.monotonic() - received < 1.:
+                    break
+                logging.getLogger(__name__).warning(
+                    "SLAM guard missing odom TF stamp=%s pending=%d", stamp, len(self.pending))
+                self._missed_tf = stamp
+                self._awaiting_fresh_tf = True
+                self.pending.popleft()
+                continue
+            self.pending.popleft()
+            if previous and stamp - previous[0] > 2_000_000_000:
+                logging.getLogger(__name__).warning(
+                    "SLAM guard observation gap %.3fs state=%s; checking against last valid pose",
+                    (stamp - previous[0])*1e-9, self.session._state["state"])
+            self._awaiting_fresh_tf = False
+            self.pose_fault = self.guard.update(stamp, pose, odom)
+            if self.pose_fault:
+                self.session._wake.set()
+
+    def retry_pending(self):
+        with self.session._lock:
+            if self.pending and self._active():
+                self._drain()
+
+    def __call__(self):
+        # A fault stays latched even if the pose recovers before commit.
+        with self.session._lock:
+            if self._active():
+                self._drain()
+                return self.odom_fault or self.pose_fault
+
+    def verify_for_commit(self):
+        """Wait only for poses already received when verification starts.
+
+        The saving thread can wait, but it must release the state lock so ROS
+        callbacks can supply TF and latch faults. A gap rejects a save without
+        declaring SLAM divergence or replacing the last verified checkpoint.
+        """
+        cutoff = time.monotonic()
+        deadline = cutoff + 1.
+        while True:
+            with self.session._lock:
+                if not self._active():
+                    raise RuntimeError("Cannot verify snapshot outside an active mapping session")
+                self._drain()
+                reason = self.odom_fault or self.pose_fault
+                if reason:
+                    return reason
+                if self._missed_tf is not None:
+                    missed = self._missed_tf
+                    self._missed_tf = None
+                    raise RuntimeError(f"Cannot verify snapshot: missing odom TF at {missed}")
+                if not self.pending or self.pending[0][2] > cutoff:
+                    if self._awaiting_fresh_tf:
+                        raise RuntimeError("Cannot verify snapshot: waiting for fresh odom TF")
+                    return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Cannot verify snapshot: timed out waiting for odom TF")
+            time.sleep(min(.02, remaining))

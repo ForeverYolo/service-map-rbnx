@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -156,12 +157,21 @@ class CheckpointStore:
         staging = session_dir/f".{checkpoint_id}.staging"
         staging.mkdir()
         started = time.monotonic()
+        stage = "capture"
+        timings = {}
         try:
             captured_metadata = capture(staging) or {}
             capture_ms = (time.monotonic()-started)*1000
+            timings["capture_ms"] = round(capture_ms)
+            timings["serialize_ms"] = captured_metadata.get("serialize_ms")
+            stage = "inspect"
+            phase = time.monotonic()
             resolution = captured_metadata.get("engine_parameters", {}).get("resolution", resolution)
             graph = inspect_graph(staging, resolution)
             graph.update(validate_reference(staging,metadata))
+            timings["inspect_ms"] = round((time.monotonic()-phase)*1000)
+            stage = "checksum_sync"
+            phase = time.monotonic()
             files = {}
             for p in staging.iterdir():
                 if p.is_file():
@@ -175,16 +185,23 @@ class CheckpointStore:
                         "metadata": {**metadata, **captured_metadata}, "files": files}
             atomic_json(staging/"manifest.json", manifest)
             fsync_dir(staging)
+            timings["checksum_sync_ms"] = round((time.monotonic()-phase)*1000)
+            stage = "guard"
             if before_commit:
                 before_commit()
+            stage = "publish"
             destination = session_dir/checkpoint_id
             os.rename(staging, destination)
             fsync_dir(session_dir)
             # A crash before this pointer update still leaves a discoverable,
             # valid manifest. Never point at an incomplete staging directory.
             atomic_json(session_dir/"latest.json", {"checkpoint_id": checkpoint_id})
+            stage = "committed"
             return manifest
         finally:
+            logging.getLogger(__name__).info(
+                "checkpoint %s reason=%s stage=%s elapsed_ms=%.0f timings=%s",
+                checkpoint_id, reason, stage, (time.monotonic()-started)*1000, timings)
             shutil.rmtree(staging, ignore_errors=True)
 
 
@@ -290,7 +307,8 @@ class MappingSession:
 
     def check_health(self):
         if self.guard:
-            reason = self.guard()
+            verify = getattr(self.guard, "verify_for_commit", self.guard)
+            reason = verify()
             if reason:
                 raise MappingDiverged(reason)
 
