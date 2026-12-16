@@ -33,9 +33,15 @@ def excluded_ray(manifest):
     """Match the native editor: rays crossing cleared space carry no evidence."""
     from .region_geometry import contains, segments_intersect, distance_to_segment
     x0,y0,x1,y1 = bounds_of(manifest['bounds'])
-    polygon = polygon_of(manifest['polygon']) if manifest.get('polygon') else [
-        [x0,y0], [x1,y0], [x1,y1], [x0,y1]]
     margin = float(manifest['margin_m'])
+    if manifest.get('polygon'):
+        polygon = polygon_of(manifest['polygon'])
+    else:
+        # The native rectangle editor expands each axis, including its square
+        # corners. A metric polygon margin would incorrectly round them off.
+        polygon = [[x0-margin,y0-margin], [x1+margin,y0-margin],
+                   [x1+margin,y1+margin], [x0-margin,y1+margin]]
+        margin = 0.
     edges = list(zip(polygon, polygon[1:]+polygon[:1]))
     def intersects(ox, oy, ex, ey):
         a,b = [ox,oy],[ex,ey]
@@ -44,7 +50,7 @@ def excluded_ray(manifest):
         if a == b:
             return False
         return any(segments_intersect(a,b,c,d) or
-                   min(distance_to_segment(c,a,b), distance_to_segment(d,a,b)) <= margin
+                   min(distance_to_segment(c,a,b), distance_to_segment(d,a,b)) <= margin+1e-10
                    for c,d in edges)
     return intersects
 

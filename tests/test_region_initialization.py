@@ -28,3 +28,13 @@ def test_crossing_rays():
     mask=excluded_ray({'bounds':[0.,0.,2.,2.], 'margin_m':.05})
     assert mask(-1.,1.,3.,1.)
     assert not mask(-1.,-1.,3.,-1.)
+
+
+def test_rectangle_margin_includes_square_corners():
+    manifest = {'bounds':[0.,0.,2.,2.], 'margin_m':.1}
+    mask = excluded_ray(manifest)
+    assert mask(-.09, -.09, -.5, -.09)
+    assert not mask(-.11, -.11, -.5, -.11)
+    # An explicitly supplied polygon uses a metric margin, like native hits().
+    manifest['polygon'] = [[0.,0.],[2.,0.],[2.,2.],[0.,2.]]
+    assert not excluded_ray(manifest)(-.09, -.09, -.5, -.09)
