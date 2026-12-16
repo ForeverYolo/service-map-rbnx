@@ -303,12 +303,7 @@ def _make_nodes(context, *args, **kwargs):
     # terminate the launch immediately instead of leaving rtabmap_viz and the
     # pose adapter alive. Otherwise the package process keeps running and Soma
     # continues to report Mapping ACTIVE even though /map has no publisher.
-    rtabmap_exit_guard = RegisterEventHandler(
-        OnProcessExit(
-            target_action=rtabmap_node,
-            on_exit=[EmitEvent(event=Shutdown(reason="RTAB-Map engine exited"))],
-        )
-    )
+    rtabmap_exit_guard = _shutdown_on_exit(rtabmap_node, "RTAB-Map engine exited")
 
     nodes = []
 
@@ -413,7 +408,10 @@ def _make_nodes(context, *args, **kwargs):
             parameters=[icp_odom_params],
             remappings=icp_odom_remappings,
         )
-        nodes.append(icp_odom)
+        # Without odometry RTAB-Map receives no poses and localization stops, so
+        # a dead odometry process must end the launch too. Restarting only this
+        # node would reset its origin and leave the robot at a wrong map pose.
+        nodes += [icp_odom, _shutdown_on_exit(icp_odom, "ICP odometry exited")]
     elif not have_odom and have_rgbd:
         rgb_info = (rgb_info_topic if rgb_info_topic != _NONE
                     else _derive_camera_info(rgb_topic))
@@ -438,7 +436,7 @@ def _make_nodes(context, *args, **kwargs):
                 ("odom", internal_odom_topic),
             ],
         )
-        nodes.append(rgbd_odom)
+        nodes += [rgbd_odom, _shutdown_on_exit(rgbd_odom, "RGB-D odometry exited")]
 
     if navigation_odom_bridge:
         nodes.append(ExecuteProcess(
@@ -519,6 +517,13 @@ def _make_nodes(context, *args, **kwargs):
     nodes.append(tf_adapter)
 
     return nodes
+
+
+def _shutdown_on_exit(node, reason: str) -> RegisterEventHandler:
+    """End the whole launch when `node` exits for any reason."""
+    return RegisterEventHandler(
+        OnProcessExit(target_action=node, on_exit=[EmitEvent(event=Shutdown(reason=reason))])
+    )
 
 
 def _derive_camera_info(rgb_topic: str) -> str:
