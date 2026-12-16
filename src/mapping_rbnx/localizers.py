@@ -555,6 +555,28 @@ def _global_match_module():
     return global_match
 
 
+def _isolated_static_match(grid, msg, sensor_xy, budget):
+    """Keep CPU search independent of the live ROS process's Python callbacks."""
+    import pickle
+    import sys
+    import tempfile
+    from pathlib import Path
+    from types import SimpleNamespace
+    # The exclusion callback belongs to live verification, not search scoring.
+    snapshot = _Grid(grid.width, grid.height, grid.cells, grid.known,
+                     grid.resolution, grid.origin)
+    scan = SimpleNamespace(ranges=list(msg.ranges), angle_min=msg.angle_min,
+        angle_increment=msg.angle_increment, range_min=msg.range_min, range_max=msg.range_max)
+    with tempfile.TemporaryDirectory(prefix="static-match-") as tmp:
+        request, response = Path(tmp)/"request", Path(tmp)/"response"
+        with request.open("wb") as f:
+            pickle.dump((snapshot, scan, sensor_xy, budget), f)
+        subprocess.run([sys.executable, "-m", "mapping_rbnx.static_match_worker",
+                        str(request), str(response)], check=True, timeout=45.)
+        with response.open("rb") as f:
+            return pickle.load(f)
+
+
 def match_statically(node, grid, timeout_s: float = 8.0, *, fine_candidate_budget=None, on_scan=None):
     """Return the raw Top-K scan match, including ambiguous or low-score fits.
 
@@ -579,8 +601,13 @@ def match_statically(node, grid, timeout_s: float = 8.0, *, fine_candidate_budge
         if on_scan is not None:
             on_scan(msg)
         search = {} if fine_candidate_budget is None else {"fine_candidate_budget": fine_candidate_budget}
-        match = matcher.global_scan_match(
-            grid, msg, sensor_xy=sensor_offset_xy(node, msg.header.frame_id), **search)
+        offset = sensor_offset_xy(node, msg.header.frame_id)
+        started = time.monotonic()
+        if fine_candidate_budget is not None:
+            match = _isolated_static_match(grid, msg, offset, fine_candidate_budget)
+        else:
+            match = matcher.global_scan_match(grid, msg, sensor_xy=offset, **search)
+        log.info("static scan search completed in %.2fs", time.monotonic()-started)
     except Exception as e:  # noqa: BLE001
         log.exception("[localizer] static scan matching failed")
         return None, f"static matching failed: {e}"
