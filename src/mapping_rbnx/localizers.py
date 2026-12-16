@@ -555,7 +555,7 @@ def _global_match_module():
     return global_match
 
 
-def match_statically(node, grid, timeout_s: float = 8.0, *, fine_candidate_budget=None):
+def match_statically(node, grid, timeout_s: float = 8.0, *, fine_candidate_budget=None, on_scan=None):
     """Return the raw Top-K scan match, including ambiguous or low-score fits.
 
     Both automatic relocalization and the public candidate query use this
@@ -576,6 +576,8 @@ def match_statically(node, grid, timeout_s: float = 8.0, *, fine_candidate_budge
     if msg is None:
         return None, f"no scan on {topic} within {timeout_s:.0f}s"
     try:
+        if on_scan is not None:
+            on_scan(msg)
         search = {} if fine_candidate_budget is None else {"fine_candidate_budget": fine_candidate_budget}
         match = matcher.global_scan_match(
             grid, msg, sensor_xy=sensor_offset_xy(node, msg.header.frame_id), **search)

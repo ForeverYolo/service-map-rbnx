@@ -1136,13 +1136,17 @@ class _LocalizationBackend:
         # the mature ordinary-localization or any RTAB path.
         search = ({"fine_candidate_budget": 256}
                   if self.target_mode == "mapping" and active_algo() == "slam_toolbox" else {})
+        if self.target_mode == "mapping" and hasattr(self, "odom_buffer"):
+            def capture_odom(scan):
+                from rclpy.time import Time
+                from rclpy.duration import Duration
+                from .slam_motion import tuple_from_transform
+                # Pin odometry before the CPU search: the scan can outlive TF history.
+                self.recovered_odom = tuple_from_transform(self.odom_buffer.lookup_transform(
+                    self.ops._odom_frame, self.ops._base_frame,
+                    Time.from_msg(scan.header.stamp), Duration(seconds=.5)))
+            search["on_scan"] = capture_odom
         result = localizers.match_statically(self.node, self.grid, **search)
-        if self.target_mode == "mapping" and result[0] is not None and hasattr(result[0], "scan_stamp"):
-            from rclpy.time import Time
-            from rclpy.duration import Duration
-            from .slam_motion import tuple_from_transform
-            self.recovered_odom = tuple_from_transform(self.odom_buffer.lookup_transform(
-                self.ops._odom_frame,self.ops._base_frame,Time.from_msg(result[0].scan_stamp),Duration(seconds=.5)))
         return result
 
     @staticmethod
