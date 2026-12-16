@@ -1080,7 +1080,9 @@ class _Handler(BaseHTTPRequestHandler):
             if p == "/api/state":
                 _ensure_subscriptions()
                 restore = map_ops.checkpoint_restore_status_impl() if map_ops.active_algo() == "slam_toolbox" else {"state": "none", "preview": False}
-                g = map_ops.checkpoint_restore_preview_grid() if restore["preview"] else _latest["grid"]
+                g = map_ops.checkpoint_restore_preview_grid() if map_ops.active_algo() == "slam_toolbox" else None
+                if g is None:
+                    g = _latest["grid"]
                 # Read the mode from map_ops rather than remembering one
                 # here: a mode set by config, MCP or gRPC must show up in this
                 # page too, and a load or reset changes it without the page

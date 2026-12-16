@@ -310,7 +310,10 @@ def checkpoint_restore_waiting():
 
 def checkpoint_restore_preview_grid():
     target = _SLAM_REENTRY
-    return target["baseline"] if target and checkpoint_restore_status_impl()["preview"] else None
+    # All saved-graph initializations must display their pinned working grid.
+    # The ROS map cache may still belong to the previous engine until handover.
+    return (target.get("baseline") if target and target.get("mode") == "mapping"
+            and lifecycle.current().get("mode") != "mapping" else None)
 
 
 def mapping_status_impl():
