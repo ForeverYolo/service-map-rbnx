@@ -55,7 +55,7 @@ def _localization_node(params):
 def _nodes(context, *args, **kwargs):
     """Build the node list with the arguments resolved to plain Python values."""
     cfg = {k: LaunchConfiguration(k).perform(context) for k in (
-        "map_file_name", "scan_topic", "base_frame", "odom_frame", "map_frame",
+        "map_file_name", "scan_topic", "map_cloud_topic", "base_frame", "odom_frame", "map_frame",
         "use_sim_time", "resolution", "max_laser_range", "minimum_travel_distance",
         "minimum_travel_heading", "scan_buffer_size", "loop_search_maximum_distance",
         "start_x", "start_y", "start_yaw")}
@@ -106,6 +106,7 @@ def _nodes(context, *args, **kwargs):
         ExecuteProcess(
             cmd=["python3", os.path.join(_PKG_DIR, "scripts", "scan_to_map_outputs.py"),
                  "--scan-topic", cfg["scan_topic"], "--map-frame", cfg["map_frame"],
+                 "--cloud-topic", cfg["map_cloud_topic"],
                  "--base-frame", cfg["base_frame"],
                  "--ros-args", "-p", f"use_sim_time:={sim_time}"],
             name="scan_to_map_outputs", output="screen"),
@@ -121,6 +122,7 @@ def generate_launch_description() -> LaunchDescription:
     return LaunchDescription([
         DeclareLaunchArgument("map_file_name"),
         DeclareLaunchArgument("scan_topic", default_value="/scan"),
+        DeclareLaunchArgument("map_cloud_topic", default_value="/robonix/map/cloud"),
         DeclareLaunchArgument("base_frame", default_value="base_link"),
         DeclareLaunchArgument("odom_frame", default_value="odom"),
         DeclareLaunchArgument("map_frame", default_value="map"),

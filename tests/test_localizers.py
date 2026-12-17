@@ -520,6 +520,29 @@ class SlamToolboxParamTests(unittest.TestCase):
             self.assertIn(key, src, f"{key} is written but start_engine.sh never reads it")
 
 
+class MapCloudTopicTests(unittest.TestCase):
+    """The engine publishes the cloud on the topic Atlas registered."""
+
+    def test_registered_topic_is_returned_even_when_atlas_renames_it(self):
+        from mapping_rbnx import atlas_bridge
+        with mock.patch.object(atlas_bridge.mapping, "declare_ros2_topic",
+                               side_effect=lambda contract, topic, qos: topic + "_2"):
+            for algo in ("rtabmap", "slam_toolbox"):
+                outputs = atlas_bridge._declare_outputs(mock.Mock(), algo, {})
+                self.assertEqual(outputs["robonix/service/map/pointcloud"], "/robonix/map/cloud_2")
+
+    def test_every_engine_launch_receives_the_topic(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        def read(*path):
+            with open(os.path.join(root, *path), encoding="utf-8") as fh:
+                return fh.read()
+        self.assertIn('resolved["map_cloud_topic"]', read("src", "mapping_rbnx", "atlas_bridge.py"))
+        engine = read("scripts", "start_engine.sh")
+        self.assertEqual(engine.count('map_cloud_topic:="$MAP_CLOUD_TOPIC"'), 3)
+        for name in ("rtabmap_2d", "slam_toolbox_2d", "slam_toolbox_localization"):
+            self.assertIn('DeclareLaunchArgument("map_cloud_topic"', read("launch", name + ".launch.py"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

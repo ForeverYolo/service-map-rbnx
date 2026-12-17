@@ -60,6 +60,10 @@ clear_engine_pid_file() {
     fi
 }
 
+# Where the engine publishes the map cloud: the topic Atlas registered.
+MAP_CLOUD_TOPIC=$(read_y map_cloud_topic)
+MAP_CLOUD_TOPIC="${MAP_CLOUD_TOPIC:-/robonix/map/cloud}"
+
 case "$ALGO" in
     rtabmap)
         # Sensor inputs are deploy-driven. Every topic comes from
@@ -158,6 +162,7 @@ case "$ALGO" in
             rgb_topic:="$RGB_TOPIC" \
             depth_topic:="$DEPTH_TOPIC" \
             imu_topic:="$IMU_TOPIC" \
+            map_cloud_topic:="$MAP_CLOUD_TOPIC" \
             deskew_lidar:="$DESKEW_LIDAR" \
             base_frame:="$BASE_FRAME" \
             odom_frame:="$ODOM_FRAME" \
@@ -297,7 +302,7 @@ PYEOF
                 # shellcheck disable=SC2046  # the args file is one arg per line
                 # The deployment's scan-matching overrides apply to both nodes.
                 setsid ros2 launch "${MAPPING_LAUNCH_DIR:-/mapping/launch}/slam_toolbox_localization.launch.py" \
-                    $(cat "$ENGINE_ARGS") $ST_ARGS &
+                    $(cat "$ENGINE_ARGS") map_cloud_topic:="$MAP_CLOUD_TOPIC" $ST_ARGS &
             else
                 echo "[start_engine] slam_toolbox -> mapping node"
                 RESUME_ARGS=()
@@ -306,6 +311,7 @@ PYEOF
                 fi
                 setsid ros2 launch "${MAPPING_LAUNCH_DIR:-/mapping/launch}/slam_toolbox_2d.launch.py" \
                     scan_topic:="$SCAN_TOPIC" \
+                    map_cloud_topic:="$MAP_CLOUD_TOPIC" \
                     scan_height_guard_enabled:="$HEIGHT_GUARD" \
                     base_frame:="${BASE_FRAME:-base_link}" \
                     odom_frame:="${ODOM_FRAME:-odom}" \

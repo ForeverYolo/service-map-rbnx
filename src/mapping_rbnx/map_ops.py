@@ -1637,6 +1637,7 @@ def load_map_impl(map_id: str, mode: str = "localization",
 # entry points: whichever one an operator uses, the next save_map snapshots the
 # database RTAB-Map is actually writing.
 _active_db: str = ""
+_cloud_topic: str = ""
 _finalized: bool = False
 # After a load_database that did not answer, _active_db may not be the database RTAB-Map has open.
 _engine_db_unknown: bool = False
@@ -1745,6 +1746,17 @@ def set_active_db(path: str) -> None:
     _active_db = path or ""
     _finalized = False
     _engine_db_unknown = False
+
+
+def set_cloud_topic(topic: str) -> None:
+    """Record the cloud topic Atlas registered; snapshots read only that one."""
+    global _cloud_topic
+    _cloud_topic = topic or ""
+
+
+def snapshot_cloud_args() -> list[str]:
+    """save_map.py arguments selecting the registered cloud topic."""
+    return ["--cloud-topic", _cloud_topic] if _cloud_topic else []
 
 
 def get_active_db() -> str:
@@ -2162,7 +2174,7 @@ def _run_preview_snapshot(map_dir: str) -> bool:
         return False
     try:
         proc = subprocess.run(
-            ["python3", script, "--out-dir", map_dir, "--timeout", "12"],
+            ["python3", script, "--out-dir", map_dir, "--timeout", "12", *snapshot_cloud_args()],
             check=False, timeout=40, text=True, capture_output=True,
         )
         occupancy_ok = os.path.isfile(os.path.join(map_dir, "occupancy.png"))
