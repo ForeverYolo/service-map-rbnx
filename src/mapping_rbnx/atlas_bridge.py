@@ -757,7 +757,9 @@ def init(cfg: dict):
     # Declare before writing resolved.yaml: the engine starts from that file and
     # must publish the cloud on the topic Atlas registered.
     outputs = _declare_outputs(mapping, algo, resolved)
-    if cloud_topic := outputs.get("robonix/service/map/pointcloud"):
+    cloud_topic = outputs.get("robonix/service/map/pointcloud", "")
+    map_ops.set_cloud_topic(cloud_topic)
+    if cloud_topic:
         resolved["map_cloud_topic"] = cloud_topic
     _write_resolved_yaml(algo, resolved)
 
@@ -879,7 +881,7 @@ def _export_map_snapshot(map_dir: str) -> None:
         return
     log.info("exporting map snapshot → %s", map_dir)
     subprocess.run(
-        ["python3", script, "--out-dir", map_dir, "--timeout", "10"],
+        ["python3", script, "--out-dir", map_dir, "--timeout", "10", *map_ops.snapshot_cloud_args()],
         check=False, timeout=30,
     )
 
