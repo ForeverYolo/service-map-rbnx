@@ -30,7 +30,7 @@ Launch args:
 
 Outputs (declared on atlas by atlas_bridge — see _ALGO_TOPIC_BINDINGS):
     /map                 nav_msgs/OccupancyGrid (2D, lidar + depth proj)
-    /rtabmap/cloud_map   sensor_msgs/PointCloud2 (3D fused cloud)
+    <map_cloud_topic>    sensor_msgs/PointCloud2 (3D fused cloud)
     /tf                  map→odom transform
 """
 import json
@@ -68,6 +68,7 @@ def generate_launch_description():
         DeclareLaunchArgument("rgb_info_topic", default_value=_NONE),
         DeclareLaunchArgument("depth_topic", default_value=_NONE),
         DeclareLaunchArgument("imu_topic", default_value=_NONE),
+        DeclareLaunchArgument("map_cloud_topic", default_value="/robonix/map/cloud"),
         DeclareLaunchArgument("deskew_lidar", default_value="false"),
         DeclareLaunchArgument("base_frame", default_value="base_link"),
         DeclareLaunchArgument("odom_frame", default_value="odom"),
@@ -248,6 +249,7 @@ def _make_nodes(context, *args, **kwargs):
         # the node-relative ~initialpose, remap to global so the rviz
         # tool reaches us without rviz config gymnastics.
         ("initialpose", rtabmap_initialpose_topic),
+        ("cloud_map", LaunchConfiguration("map_cloud_topic").perform(context)),
     ]
     if have_scan:
         rtabmap_remappings.append(("scan", scan_topic))

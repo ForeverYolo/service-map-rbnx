@@ -184,6 +184,7 @@ def _launch_setup(context, *args, **kwargs):
         ExecuteProcess(
             cmd=["python3", os.path.join(_PKG_DIR, "scripts", "scan_to_map_outputs.py"),
                  "--scan-topic", scan_topic, "--map-frame", map_frame,
+                 "--cloud-topic", LaunchConfiguration("map_cloud_topic").perform(context),
                  "--base-frame", base_frame,
                  "--ros-args", "-p", f"use_sim_time:={sim_time}"],
             name="scan_to_map_outputs", output="screen"),
@@ -194,6 +195,7 @@ def generate_launch_description() -> LaunchDescription:
     """Declare the arguments start_engine.sh passes and build the stack."""
     return LaunchDescription([
         DeclareLaunchArgument("scan_topic", default_value="/scan"),
+        DeclareLaunchArgument("map_cloud_topic", default_value="/robonix/map/cloud"),
         DeclareLaunchArgument("scan_height_guard_enabled", default_value="false"),
         DeclareLaunchArgument("base_frame", default_value="base_link"),
         DeclareLaunchArgument("odom_frame", default_value="odom"),

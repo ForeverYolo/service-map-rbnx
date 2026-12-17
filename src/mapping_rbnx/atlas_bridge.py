@@ -310,11 +310,10 @@ _EXPORTED_CONTRACTS: tuple[str, ...] = (
 # algo rather than silently exporting fewer caps.
 _ALGO_TOPIC_BINDINGS: dict[str, dict[str, str]] = {
     "rtabmap": {
-        # 2D OccupancyGrid on /map (lidar + depth fusion); 3D fused
-        # cloud on /rtabmap/cloud_map (useful for scene's table/chair
-        # occlusion layer).
+        # 2D OccupancyGrid on /map (lidar + depth fusion). The launch publishes
+        # the 3D fused cloud on whatever topic Atlas returned for pointcloud.
         "robonix/service/map/occupancy_grid": "/map",
-        "robonix/service/map/pointcloud":     "/rtabmap/cloud_map",
+        "robonix/service/map/pointcloud":     "/robonix/map/cloud",
         # /robonix/map/pose: PoseWithCovarianceStamped published by our
         # tf_to_pose adapter (scripts/tf_to_pose.py, launched alongside
         # rtabmap in rtabmap_2d.launch.py). The adapter polls tf2 for
@@ -539,11 +538,13 @@ def _retry_resolve(cap: Service, cfg: dict, deadline_s: float = 30.0,
     return resolved
 
 
-def _declare_outputs(cap: Service, algo: str, resolved: dict[str, str]) -> None:
+def _declare_outputs(cap: Service, algo: str, resolved: dict[str, str]) -> dict[str, str]:
     """DeclareInterface(transport=ROS2) for every exported contract.
-    All algos publish the same contract surface — only the topic differs."""
+    All algos publish the same contract surface — only the topic differs.
+    Returns the topic Atlas registered per contract; it may rename one to
+    avoid a collision."""
     bindings = _ALGO_TOPIC_BINDINGS[algo]
-    declared = 0
+    declared: dict[str, str] = {}
     for contract_id in _EXPORTED_CONTRACTS:
         if contract_id == "robonix/service/map/odom" and resolved.get("odom_topic"):
             # External odometry remains owned by its primitive/LIO provider.
@@ -566,13 +567,14 @@ def _declare_outputs(cap: Service, algo: str, resolved: dict[str, str]) -> None:
                 if contract_id == "robonix/service/map/occupancy_grid"
                 else "reliable"
             )
-            mapping.declare_ros2_topic(contract_id, topic, qos=output_qos)
-            declared += 1
+            topic = mapping.declare_ros2_topic(contract_id, topic, qos=output_qos)
+            declared[contract_id] = topic
             log.info("declared %s → ROS2 topic %s", contract_id, topic)
         except Exception as e:  # noqa: BLE001
             log.warning("declare %s failed: %s", contract_id, e)
     log.info("declared %d/%d output(s) for algo=%s",
-             declared, len(_EXPORTED_CONTRACTS), algo)
+             len(declared), len(_EXPORTED_CONTRACTS), algo)
+    return declared
 
 
 def _write_resolved_yaml(algo: str, resolved: dict[str, str]) -> str:
@@ -752,10 +754,12 @@ def init(cfg: dict):
     })
     map_ops.set_active_db(active_db)
 
+    # Declare before writing resolved.yaml: the engine starts from that file and
+    # must publish the cloud on the topic Atlas registered.
+    outputs = _declare_outputs(mapping, algo, resolved)
+    if cloud_topic := outputs.get("robonix/service/map/pointcloud"):
+        resolved["map_cloud_topic"] = cloud_topic
     _write_resolved_yaml(algo, resolved)
-
-    # Declare outputs (after resolved.yaml so launch can start in parallel).
-    _declare_outputs(mapping, algo, resolved)
 
     # Map identity / lifecycle broadcast (robonix/service/map/lifecycle).
     # Bridge-owned, algo-independent — the bridge itself publishes it
