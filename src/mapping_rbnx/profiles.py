@@ -156,8 +156,9 @@ def select_rtabmap_inputs(
 
 # Deploy-selected payload retention policy. "full" is the default and an empty
 # overlay: the switch only ever ADDS a lightweighting policy on top of the
-# deploy's params_file. Inline rtabmap_params still wins key by key, which is
-# how a lean map that must be continued incrementally restores BinDataKept.
+# deploy's params_file. Inline rtabmap_params still wins key by key, so a lean
+# deployment can restore individual keys (for example Mem/BinDataKept to keep
+# RGB/depth payloads for incremental mapping).
 PAYLOAD_PROFILES: dict[str, dict[str, object]] = {
     "full": {},
     "lean": {

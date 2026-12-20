@@ -210,13 +210,15 @@ properties:
       Only for the rtabmap backend. Payload retention policy for RTAB-Map
       nodes. full is the default and applies no overlay: retention comes from
       params_file and rtabmap_params, and a saved map can be extended
-      incrementally. lean forces image, raw-descriptor and grid payloads off
-      (Mem/ImageKept, Mem/BinDataKept, Mem/RawDescriptorsKept) and caps
-      Kp/MaxFeatures at 300 to minimize database size, memory per node and
-      processing time; a map built this way cannot rebuild occupied cells
-      from its database. Individual keys can still be restored through
-      rtabmap_params, which is applied last: set Mem/BinDataKept=true there
-      when a lean map must be continued incrementally. The overlay is applied
+      incrementally. lean sets Mem/ImageKept, Mem/BinDataKept and
+      Mem/RawDescriptorsKept off and caps Kp/MaxFeatures at 300 to minimize
+      database size, memory per node and processing time. With
+      Mem/BinDataKept=false RTAB-Map still writes laser scans and user data to
+      the database (so reloading can rebuild the occupancy grid), but skips
+      RGB/depth images and raw feature descriptors. Individual keys can still
+      be restored through rtabmap_params, which is applied last: set
+      Mem/BinDataKept=true there when a lean map needs the image/depth
+      payloads, e.g. to continue it incrementally. The overlay is applied
       after params_file and before rtabmap_params.
 
   rtabmap_params:

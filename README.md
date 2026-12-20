@@ -345,12 +345,18 @@ change the period, or `MAPPING_AUTOTRIM_LIB` to point at another build. The
 
 | value | effect |
 |---|---|
-| `full` (default) | no overlay; retention comes from `params_file` and `rtabmap_params`, and a saved map can be extended incrementally |
-| `lean` | forces `Mem/ImageKept`, `Mem/BinDataKept` and `Mem/RawDescriptorsKept` off and caps `Kp/MaxFeatures` at 300; smaller database and faster mapping, but old occupied cells cannot be rebuilt from the database |
+| `full` (default) | no overlay; retention comes from `params_file` and `rtabmap_params` |
+| `lean` | sets `Mem/ImageKept`, `Mem/BinDataKept` and `Mem/RawDescriptorsKept` off and caps `Kp/MaxFeatures` at 300; smaller database, lower memory per node and faster mapping |
+
+With `lean`, RTAB-Map still stores the graph, visual words, laser scans and user
+data, but does not write RGB/depth images or raw feature descriptors for a node.
+Because the laser scan is kept, a saved lean map can still rebuild its published
+occupancy grid when reloaded; what is gone is the image/depth payload.
 
 The overlay is applied after `params_file` and before `rtabmap_params`, so a
-single key can be restored per deployment. To continue a lean map
-incrementally, keep the payload switch and re-enable the grid payload inline:
+single key can be restored per deployment. To continue a lean map incrementally
+with the full image/depth payloads, keep the payload switch and restore
+`Mem/BinDataKept` inline:
 
 ```yaml
       payload_profile: lean
